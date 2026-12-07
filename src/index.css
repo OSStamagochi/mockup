@@ -1,66 +1,47 @@
-@import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Pretendard:wght@400;500;600;700;800;900&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Pretendard:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
 
 @theme {
-  --font-pixel: "Press Start 2P", cursive;
-  --font-sans: "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", system-ui, Roboto, sans-serif;
+  --font-sans: "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", Roboto, sans-serif;
 }
 
 body {
   font-family: var(--font-sans);
   margin: 0;
   padding: 0;
-  background-color: #f2f4f6;
-  color: #191f28;
+  background-color: #f8f9fa;
+  color: #111827;
   -webkit-font-smoothing: antialiased;
-  letter-spacing: -0.025em;
-  overflow-x: hidden;
+  -moz-osx-font-smoothing: grayscale;
+  letter-spacing: -0.015em;
 }
 
-.font-pixel {
-  font-family: 'Press Start 2P', cursive;
-  letter-spacing: 0;
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
-/* Toss-style elevated white card */
-.toss-card {
-  background-color: #ffffff;
-  border-radius: 28px;
-  box-shadow: 0 4px 24px rgba(0, 27, 55, 0.035);
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease, background-color 0.2s ease;
-}
-
-.toss-card-interactive:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 12px 32px rgba(0, 27, 55, 0.075);
-}
-
-.toss-card-interactive:active {
-  transform: scale(0.985);
-}
-
-/* Custom scrollbar */
+/* Custom subtle scrollbar */
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(139, 149, 161, 0.28);
+  background: rgba(113, 113, 122, 0.22);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(139, 149, 161, 0.45);
+  background: rgba(113, 113, 122, 0.38);
 }
 
-/* Blinking Animation for the pet */
+/* Blinking Animation for the pixel pet */
 @keyframes blink-anim {
-  0%, 92%, 100% { transform: scaleY(1); }
-  96% { transform: scaleY(0.1); }
+  0%, 93%, 100% { transform: scaleY(1); }
+  96.5% { transform: scaleY(0.15); }
 }
 .animate-blink {
   transform-origin: center;
-  animation: blink-anim 4s infinite;
+  animation: blink-anim 4.2s infinite;
 }

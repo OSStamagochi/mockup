@@ -1,2182 +1,2002 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  Utensils,
-  Gamepad2,
-  Moon,
-  Sun,
-  Sparkles,
   Search,
   Plus,
-  X,
-  Calendar as CalendarIcon,
-  StickyNote,
-  Palette,
-  Trophy,
-  Coins,
+  ChevronLeft,
   ChevronRight,
-  ChevronDown,
+  Calendar as CalendarIcon,
+  List,
+  Pencil,
   Trash2,
-  Flame,
+  MoreVertical,
+  Globe,
+  Moon,
+  Sun,
+  Utensils,
+  Gamepad2,
+  Sparkles,
   Heart,
-  Zap,
-  Sparkle,
-  Settings2,
-  Compass,
-  Home,
-  Timer,
-  Play,
-  Pause,
-  RotateCcw,
-  Check,
-  MapPin,
+  Palette,
+  Award,
   Footprints,
+  Home,
+  RefreshCw,
+  Check,
+  Clock,
+  MapPin,
+  Volume2,
+  VolumeX,
+  StickyNote,
+  CalendarCheck2,
+  Filter,
 } from 'lucide-react';
+import { CalendarEvent, GoogleUser, PetData, PetForm, PetStage, RoomDecorItem, SearchEngineId, ShortcutItem } from './types';
+import {
+  createGoogleCalendarEvent,
+  deleteGoogleCalendarEvent,
+  fetchGoogleUserInfo,
+  listGoogleCalendarEvents,
+  requestGoogleAccessToken,
+  revokeGoogleAccessToken,
+  updateGoogleCalendarEvent,
+} from './services/googleCalendar';
+import {
+  AFFINITY_STAGES,
+  PET_FORMS,
+  PixelPet,
+  getAffinityInfo,
+  getStageFromAffinity,
+  playPetSound,
+} from './components/PixelPet';
+import { GoogleConnectModal } from './components/GoogleConnectModal';
+import { EVENT_COLORS, EventModal } from './components/EventModal';
+import { ShortcutModal, getFaviconUrl } from './components/ShortcutModal';
+import { PetModals, ROOM_DECOR_CATALOG, ROOM_PALETTES, renderDecorIcon } from './components/PetModals';
 
-// --- SOUND ENGINE ---
-let audioCtx: AudioContext | null = null;
-const playSound = (type: 'blip' | 'eat' | 'error' | 'happy' | 'coin') => {
-  try {
-    if (!audioCtx) {
-      audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-    }
-    if (audioCtx.state === 'suspended') audioCtx.resume();
+// --- CONSTANTS & HELPERS ---
+function formatDateKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
 
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
+const TODAY_DATE = new Date();
+const TODAY_KEY = formatDateKey(TODAY_DATE);
 
-    const now = audioCtx.currentTime;
+function offsetDateKey(daysOffset: number): string {
+  const d = new Date(TODAY_DATE.getFullYear(), TODAY_DATE.getMonth(), TODAY_DATE.getDate() + daysOffset);
+  return formatDateKey(d);
+}
 
-    if (type === 'blip') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(540, now);
-      osc.frequency.exponentialRampToValueAtTime(340, now + 0.07);
-      gain.gain.setValueAtTime(0.05, now);
-      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.07);
-      osc.start(now);
-      osc.stop(now + 0.07);
-    } else if (type === 'eat') {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(440, now);
-      osc.frequency.setValueAtTime(660, now + 0.09);
-      gain.gain.setValueAtTime(0.07, now);
-      gain.gain.linearRampToValueAtTime(0, now + 0.18);
-      osc.start(now);
-      osc.stop(now + 0.18);
-    } else if (type === 'happy') {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(523.25, now);
-      osc.frequency.setValueAtTime(659.25, now + 0.08);
-      osc.frequency.setValueAtTime(783.99, now + 0.16);
-      gain.gain.setValueAtTime(0.07, now);
-      gain.gain.linearRampToValueAtTime(0, now + 0.28);
-      osc.start(now);
-      osc.stop(now + 0.28);
-    } else if (type === 'coin') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(987.77, now);
-      osc.frequency.setValueAtTime(1318.51, now + 0.07);
-      gain.gain.setValueAtTime(0.07, now);
-      gain.gain.linearRampToValueAtTime(0, now + 0.22);
-      osc.start(now);
-      osc.stop(now + 0.22);
-    } else if (type === 'error') {
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(160, now);
-      gain.gain.setValueAtTime(0.05, now);
-      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.18);
-      osc.start(now);
-      osc.stop(now + 0.18);
-    }
-  } catch (e) {
-    console.error('Audio error', e);
-  }
-};
-
-type PetState = 'idle' | 'eating' | 'playing' | 'sleeping' | 'dead';
-type PetStage = 'egg' | 'baby' | 'teen' | 'adult' | 'king';
-type PetVariant = 'normal' | 'good' | 'bad';
-
-type ShortcutItem = {
-  id: number;
-  title: string;
-  subtitle: string;
-  url: string;
-  icon: string;
-  badgeColor: string;
-};
-
-type TodoItem = {
-  id: number;
-  text: string;
-  done: boolean;
-  reward: number;
-};
-
-type RoomItem = {
-  id: string;
-  name: string;
-  emoji: string;
-  price: number;
-  position: string;
-};
-
-const ROOM_SHOP_ITEMS: RoomItem[] = [
-  { id: 'plant', name: '몬스테라 화분', emoji: '🪴', price: 30, position: 'bottom-1.5 left-2' },
-  { id: 'lamp', name: '미니 무드등', emoji: '🛋️', price: 50, position: 'bottom-1.5 right-2' },
-  { id: 'poster', name: '픽셀 액자', emoji: '🖼️', price: 40, position: 'top-1.5 left-2' },
-  { id: 'clock', name: '탁상 시계', emoji: '🕰️', price: 45, position: 'top-1.5 right-2' },
-  { id: 'crown', name: '골드 트로피', emoji: '🏆', price: 80, position: 'bottom-1.5 left-7' },
-  { id: 'star', name: '블루 스타', emoji: '🌟', price: 60, position: 'top-1 left-1/2 -translate-x-1/2' },
-];
-
-const ROOM_WALLPAPERS = [
-  { id: 'toss_blue', name: '토스 소프트 블루', bg: 'bg-[#e8f3ff]', border: 'border-[#c9e2ff]' },
-  { id: 'mint', name: '민트 그레이', bg: 'bg-[#e5f7f0]', border: 'border-[#bce8d8]' },
-  { id: 'warm', name: '웜 코튼', bg: 'bg-[#fff3e0]', border: 'border-[#ffe0b2]' },
-  { id: 'lavender', name: '라벤더 미스트', bg: 'bg-[#f3e8ff]', border: 'border-[#e0c8ff]' },
-];
-
-// --- CSS PIXEL ART ENGINE (16x16) ---
-const SPRITES = {
-  egg: [
-    "      1111      ",
-    "     122221     ",
-    "    12222221    ",
-    "   1223333221   ",
-    "  122333333221  ",
-    "  122233332221  ",
-    " 12222222222221 ",
-    " 12233322333221 ",
-    " 12333333333321 ",
-    " 12233333333221 ",
-    "  122233332221  ",
-    "  122222222221  ",
-    "   1222222221   ",
-    "    11111111    ",
-    "                ",
-    "                "
-  ],
-  baby: [
-    "                ",
-    "                ",
-    "    11111111    ",
-    "   1222222221   ",
-    "  122222222221  ",
-    " 12212222221221 ",
-    " 12221222212221 ",
-    " 12212222221221 ",
-    " 12222222222221 ",
-    " 12221111112221 ",
-    "  122222222221  ",
-    "   1222222221   ",
-    "    11111111    ",
-    "                ",
-    "                ",
-    "                "
-  ],
-  teen: [
-    "                ",
-    "   111    111   ",
-    "  12221  12221  ",
-    "  122211112221  ",
-    "   1222222221   ",
-    "  122222222221  ",
-    "  121122221121  ",
-    "  121122221121  ",
-    "  122223322221  ",
-    "   1222222221   ",
-    "   1222222221   ",
-    "  122211112221  ",
-    "  1111    1111  ",
-    "                ",
-    "                ",
-    "                "
-  ],
-  adult_good: [
-    "  111      111  ",
-    " 12221    12221 ",
-    " 12221111112221 ",
-    "  122222222221  ",
-    " 12222222222221 ",
-    " 12111222211121 ",
-    " 12111222211121 ",
-    " 12222233222221 ",
-    "  122222222221  ",
-    "  122222222221  ",
-    " 12222222222221 ",
-    " 12221111112221 ",
-    "  111      111  ",
-    "                ",
-    "                ",
-    "                "
-  ],
-  adult_bad: [
-    "                ",
-    " 11          11 ",
-    " 121        121 ",
-    " 12211111111221 ",
-    "  122222222221  ",
-    "  121122221121  ",
-    "  121122221121  ",
-    "  122222222221  ",
-    "  122211112221  ",
-    "   1222222221   ",
-    "   1122222211   ",
-    "     111111     ",
-    "                ",
-    "                ",
-    "                ",
-    "                "
-  ],
-  king: [
-    "  141  141  141 ",
-    "  1441144411441 ",
-    "  1444444444441 ",
-    "  1111111111111 ",
-    " 122222222222221",
-    " 121112222111221",
-    " 121112222111221",
-    " 122222332222221",
-    " 122221111222221",
-    "  1222222222221 ",
-    " 122222222222221",
-    " 122211111112221",
-    "  111       111 ",
-    "                ",
-    "                ",
-    "                "
-  ],
-  dead: [
-    "                ",
-    "                ",
-    "      1111      ",
-    "    11222211    ",
-    "   1222222221   ",
-    "  121222222121  ",
-    "  122122221221  ",
-    "  121222222121  ",
-    "  122222222221  ",
-    "   1211111121   ",
-    "    12222221    ",
-    "     111111     ",
-    "                ",
-    "                ",
-    "                ",
-    "                "
-  ]
-};
-
-const PixelArt = ({
-  spriteKey,
-  isBlinking,
-  scale = 1,
-  flipX = false,
-}: {
-  spriteKey: keyof typeof SPRITES;
-  isBlinking?: boolean;
-  scale?: number;
-  flipX?: boolean;
-}) => {
-  const sprite = SPRITES[spriteKey] || SPRITES.baby;
-  const colors: Record<string, string> = {
-    '.': 'transparent',
-    ' ': 'transparent',
-    '1': '#191f28',
-    '2': '#ffffff',
-    '3': '#ff7b89',
-    '4': '#ffb800',
-  };
-
-  return (
-    <div
-      className={`flex flex-col drop-shadow-sm ${isBlinking ? 'animate-blink' : ''}`}
-      style={{ transform: `scale(${scale}) scaleX(${flipX ? -1 : 1})` }}
-    >
-      {sprite.map((row, y) => (
-        <div key={y} className="flex">
-          {row.split('').map((char, x) => (
-            <div
-              key={`${x}-${y}`}
-              className="w-[4.5px] h-[4.5px] sm:w-[5px] sm:h-[5px]"
-              style={{ backgroundColor: colors[char] || 'transparent' }}
-            />
-          ))}
-        </div>
-      ))}
-    </div>
-  );
-};
-
-const SEARCH_ENGINES = {
-  G: {
+const SEARCH_ENGINES: Record<
+  SearchEngineId,
+  { name: string; placeholder: string; url: string; short: string }
+> = {
+  google: {
     name: 'Google',
-    badge: 'G',
-    chipBg: 'bg-[#e8f3ff] text-[#3182f6]',
-    placeholder: 'Google에서 무엇이든 검색해보세요',
+    short: 'G',
+    placeholder: 'Google에서 검색 또는 URL 입력',
     url: 'https://www.google.com/search?q=',
   },
-  N: {
+  naver: {
     name: 'Naver',
-    badge: 'N',
-    chipBg: 'bg-[#e6f9f0] text-[#00c73c]',
-    placeholder: '네이버에서 검색어를 입력하세요',
+    short: 'N',
+    placeholder: '네이버에서 검색어 입력',
     url: 'https://search.naver.com/search.naver?query=',
   },
-  Y: {
-    name: 'Yahoo',
-    badge: 'Y',
-    chipBg: 'bg-[#f3e8ff] text-[#7c3aed]',
-    placeholder: 'Yahoo에서 검색어를 입력하세요',
-    url: 'https://search.yahoo.com/search?p=',
+  youtube: {
+    name: 'YouTube',
+    short: 'YT',
+    placeholder: 'YouTube 동영상 검색',
+    url: 'https://www.youtube.com/results?search_query=',
   },
-  D: {
-    name: 'DuckDuckGo',
-    badge: 'D',
-    chipBg: 'bg-[#fff4e5] text-[#f59e0b]',
-    placeholder: 'DuckDuckGo에서 프라이빗하게 검색하세요',
-    url: 'https://duckduckgo.com/?q=',
+  github: {
+    name: 'GitHub',
+    short: 'GH',
+    placeholder: 'GitHub 저장소 및 코드 검색',
+    url: 'https://github.com/search?q=',
   },
 };
 
-const INITIAL_SHORTCUTS: ShortcutItem[] = [
+const DEFAULT_SHORTCUTS: ShortcutItem[] = [
+  { id: 'sc_1', title: 'Google', url: 'https://www.google.com' },
+  { id: 'sc_2', title: 'GitHub', url: 'https://github.com/OSStamagochi/mockup' },
+  { id: 'sc_3', title: 'YouTube', url: 'https://www.youtube.com' },
+  { id: 'sc_4', title: 'Google Calendar', url: 'https://calendar.google.com' },
+  { id: 'sc_5', title: 'Notion', url: 'https://www.notion.so' },
+  { id: 'sc_6', title: 'Naver', url: 'https://www.naver.com' },
+  { id: 'sc_7', title: 'LMS 포털', url: 'https://hisnet.handong.edu' },
+];
+
+const DEFAULT_LOCAL_EVENTS: CalendarEvent[] = [
   {
-    id: 1,
-    title: 'GitHub',
-    subtitle: '오픈소스 저장소',
-    url: 'https://github.com/OSStamagochi/tamagochi',
-    icon: '🐙',
-    badgeColor: 'bg-[#f2f4f6]',
+    id: 'ev_1',
+    title: 'OSS 팀 프로젝트 중간 점검 회의',
+    date: TODAY_KEY,
+    allDay: false,
+    startTime: '14:00',
+    endTime: '15:30',
+    location: '공학관 302호',
+    description: 'Google 캘린더 API 연동 및 일정 CRUD 시연 시나리오 검토',
+    color: 'blue',
+    completed: false,
+    source: 'local',
   },
   {
-    id: 2,
-    title: 'YouTube',
-    subtitle: '미디어 · 강의',
-    url: 'https://www.youtube.com',
-    icon: '▶️',
-    badgeColor: 'bg-[#ffebee]',
+    id: 'ev_2',
+    title: 'UI 리팩토링 및 PR 코드 리뷰',
+    date: TODAY_KEY,
+    allDay: false,
+    startTime: '17:00',
+    endTime: '18:00',
+    location: '온라인 (GitHub)',
+    description: '불필요한 API 키 설정 제거 및 접근성 점검',
+    color: 'emerald',
+    completed: false,
+    source: 'local',
   },
   {
-    id: 3,
-    title: '학사 포털 LMS',
-    subtitle: '강의실 · 과제 확인',
-    url: 'https://hisnet.handong.edu',
-    icon: '🎓',
-    badgeColor: 'bg-[#e8f3ff]',
+    id: 'ev_3',
+    title: '최종 발표 자료 초안 마감',
+    date: offsetDateKey(2),
+    allDay: true,
+    startTime: '09:00',
+    endTime: '10:00',
+    location: '',
+    description: '프로젝트 선정 배경, 개선점 및 실제 동작 데모 캡처 포함',
+    color: 'amber',
+    completed: false,
+    source: 'local',
   },
   {
-    id: 4,
-    title: 'Notion 워크스페이스',
-    subtitle: '팀 회의록 · 문서',
-    url: 'https://www.notion.so',
-    icon: '📝',
-    badgeColor: 'bg-[#fff4e5]',
-  },
-  {
-    id: 5,
-    title: 'ChatGPT',
-    subtitle: 'AI 코딩 어시스턴트',
-    url: 'https://chatgpt.com',
-    icon: '🤖',
-    badgeColor: 'bg-[#e6f9f0]',
-  },
-  {
-    id: 6,
-    title: '',
-    subtitle: '자주 쓰는 링크 연결',
-    url: '',
-    icon: '➕',
-    badgeColor: 'bg-[#f2f4f6]',
+    id: 'ev_4',
+    title: '오픈소스 최종 발표',
+    date: offsetDateKey(5),
+    allDay: false,
+    startTime: '10:30',
+    endTime: '12:00',
+    location: '대강의실',
+    description: '팀별 라이브 데모 및 질의응답',
+    color: 'violet',
+    completed: false,
+    source: 'local',
   },
 ];
 
-const INITIAL_TODOS: TodoItem[] = [
-  { id: 1, text: '오픈소스 Tamagotchi 선정 이유 및 개선 목적 정리', done: true, reward: 15 },
-  { id: 2, text: '페이지 자유 산책(Free-Roam) 다마고치 인터랙션 확인', done: true, reward: 15 },
-  { id: 3, text: '진화 시스템 · 미니게임 · 방 꾸미기 시연하기', done: false, reward: 20 },
-  { id: 4, text: '집중 타이머 켜고 25분 프로젝트 몰입하기', done: false, reward: 30 },
-];
+const DEFAULT_PET: PetData = {
+  name: '타마',
+  form: 'mochi',
+  fullness: 86,
+  energy: 88,
+  cleanliness: 92,
+  affinity: 48,
+  stage: 'baby',
+  state: 'idle',
+  lastUpdated: Date.now(),
+  statusNote: '오늘 일정을 함께 정리해 보세요.',
+};
 
-// Landmarks where the roaming Tamagotchi can walk around the screen
-const ROAM_LANDMARKS = [
-  { name: '검색창 위', x: 28, y: 20, msg: '궁금한 건 바로 검색해 보세요! (+5 EXP) 🔍' },
-  { name: 'GitHub 카드 위', x: 18, y: 45, msg: '오늘도 잔디 심으러 가볼까요? 🌱' },
-  { name: '바로가기 보드 중앙', x: 38, y: 58, msg: '원하는 카드로 저를 드래그해서 옮겨보세요! 🐾' },
-  { name: '오늘의 미션 & 메모장', x: 68, y: 27, msg: '할 일을 체크하면 코인이 쌓여요! 💸' },
-  { name: '출석 & 캘린더 위젯', x: 73, y: 58, msg: '오늘 일정도 깔끔하게 정리되어 있네요 📅' },
-  { name: '대시보드 중앙 라운지', x: 50, y: 42, msg: '화면 곳곳을 산책하니까 기분이 최고예요! 💙' },
+const DECOR_POSITIONS: Record<string, string> = {
+  plant: 'bottom-2 left-3',
+  lamp: 'bottom-2 right-3',
+  frame: 'top-2.5 left-3.5',
+  clock: 'top-2.5 right-3.5',
+  books: 'bottom-2 left-11',
+  rug: 'bottom-1.5 left-1/2 -translate-x-1/2',
+};
+
+const ROAM_SPOTS = [
+  { x: 22, y: 24, note: '자주 찾는 사이트를 살펴보는 중입니다.' },
+  { x: 48, y: 42, note: '이번 달 일정이 깔끔하게 정리되어 있네요.' },
+  { x: 64, y: 66, note: '잠시 화면을 산책하고 있습니다.' },
+  { x: 28, y: 70, note: '클릭하거나 드래그해서 위치를 옮길 수 있습니다.' },
 ];
 
 export default function App() {
-  // Live Clock
-  const [nowTime, setNowTime] = useState(new Date());
-  useEffect(() => {
-    const t = setInterval(() => setNowTime(new Date()), 10000);
-    return () => clearInterval(t);
+  // --- THEME & AUDIO ---
+  const [isDark, setIsDark] = useState<boolean>(() => localStorage.getItem('tamadesk_dark') === 'true');
+  const [isMuted, setIsMuted] = useState<boolean>(() => localStorage.getItem('tamadesk_muted') === 'true');
+
+  // --- SEARCH & CHROME-STYLE SHORTCUTS (Full CRUD) ---
+  const [searchEngine, setSearchEngine] = useState<SearchEngineId>(
+    () => (localStorage.getItem('tamadesk_engine') as SearchEngineId) || 'google'
+  );
+  const [searchQuery, setSearchQuery] = useState('');
+  const [shortcuts, setShortcuts] = useState<ShortcutItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('tamadesk_shortcuts_v4');
+      return saved ? JSON.parse(saved) : DEFAULT_SHORTCUTS;
+    } catch {
+      return DEFAULT_SHORTCUTS;
+    }
+  });
+  const [shortcutModalOpen, setShortcutModalOpen] = useState(false);
+  const [editingShortcut, setEditingShortcut] = useState<ShortcutItem | null>(null);
+  const [failedFavicons, setFailedFavicons] = useState<Record<string, boolean>>({});
+
+  // --- CALENDAR & SCHEDULE CRUD STATE ---
+  const [viewYear, setViewYear] = useState(TODAY_DATE.getFullYear());
+  const [viewMonth, setViewMonth] = useState(TODAY_DATE.getMonth()); // 0-indexed
+  const [selectedDate, setSelectedDate] = useState(TODAY_KEY);
+  const [calendarView, setCalendarView] = useState<'month' | 'list'>('month');
+  const [eventSearch, setEventSearch] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'local' | 'google'>('all');
+
+  const [localEvents, setLocalEvents] = useState<CalendarEvent[]>(() => {
+    try {
+      const saved = localStorage.getItem('tamadesk_events_v4');
+      return saved ? JSON.parse(saved) : DEFAULT_LOCAL_EVENTS;
+    } catch {
+      return DEFAULT_LOCAL_EVENTS;
+    }
+  });
+  const [googleEvents, setGoogleEvents] = useState<CalendarEvent[]>([]);
+  const [eventModalOpen, setEventModalOpen] = useState(false);
+  const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
+  const [isSavingEvent, setIsSavingEvent] = useState(false);
+
+  // Quick inline add on selected date
+  const [quickTitle, setQuickTitle] = useState('');
+  const [quickTime, setQuickTime] = useState('10:00');
+
+  // Right panel tab: Agenda vs Memo
+  const [sideTab, setSideTab] = useState<'agenda' | 'memo'>('agenda');
+  const [memoText, setMemoText] = useState<string>(
+    () =>
+      localStorage.getItem('tamadesk_memo_v4') ||
+      '• 발표 전 Google Calendar API OAuth 테스트 확인\n• 일정 추가/수정/삭제 CRUD 시연 순서 점검\n• 다마고치 친밀도 상승 및 진화 도감 확인'
+  );
+
+  // --- GOOGLE OAUTH & CALENDAR SYNC STATE ---
+  const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(null);
+  const [googleUser, setGoogleUser] = useState<GoogleUser | null>(null);
+  const [googleModalOpen, setGoogleModalOpen] = useState(false);
+  const [isSyncingGoogle, setIsSyncingGoogle] = useState(false);
+  const [googleError, setGoogleError] = useState<string | null>(null);
+
+  // --- IMMORTAL AFFINITY TAMAGOTCHI STATE ---
+  const [pet, setPet] = useState<PetData>(() => {
+    try {
+      const saved = localStorage.getItem('tamadesk_pet_v4');
+      if (saved) {
+        const parsed: PetData = JSON.parse(saved);
+        // Very gentle offline decay with floor at 20% — NEVER dies!
+        const elapsedMins = Math.max(0, Math.floor((Date.now() - (parsed.lastUpdated || Date.now())) / 60000));
+        const gentleDrop = Math.min(25, Math.floor(elapsedMins / 30));
+        return {
+          ...parsed,
+          form: parsed.form || 'mochi',
+          fullness: Math.max(20, parsed.fullness - gentleDrop),
+          energy: Math.max(20, parsed.energy - Math.floor(gentleDrop / 2)),
+          stage: getStageFromAffinity(parsed.affinity),
+          state: parsed.state === 'sleeping' ? 'sleeping' : 'idle',
+          lastUpdated: Date.now(),
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_PET;
+  });
+
+  const [points, setPoints] = useState<number>(() => {
+    const saved = localStorage.getItem('tamadesk_points_v4');
+    return saved ? Number(saved) : 120;
+  });
+  const [attendedDates, setAttendedDates] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('tamadesk_attendance_v4');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [ownedDecor, setOwnedDecor] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('tamadesk_decor_owned_v4');
+      return saved ? JSON.parse(saved) : ['plant', 'lamp'];
+    } catch {
+      return ['plant', 'lamp'];
+    }
+  });
+  const [equippedDecor, setEquippedDecor] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('tamadesk_decor_eq_v4');
+      return saved ? JSON.parse(saved) : ['plant', 'lamp'];
+    } catch {
+      return ['plant', 'lamp'];
+    }
+  });
+  const [roomPalette, setRoomPalette] = useState<string>(
+    () => localStorage.getItem('tamadesk_room_palette_v4') || 'sage'
+  );
+  const [petModal, setPetModal] = useState<'minigame' | 'room' | 'evolution' | null>(null);
+
+  // Free-roaming toggle (starts docked in room for clean workspace; 1 click to roam freely!)
+  const [isRoaming, setIsRoaming] = useState(false);
+  const [roamPos, setRoamPos] = useState({ x: 52, y: 48 });
+  const [facingLeft, setFacingLeft] = useState(false);
+
+  // Toast notification
+  const [toast, setToast] = useState<string | null>(null);
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 2800);
   }, []);
 
-  // Dark Mode Toggle (Toss Light #f2f4f6 vs Toss Dark #101013)
-  const [isDark, setIsDark] = useState<boolean>(() => {
-    return localStorage.getItem('tama_toss_dark') === 'true';
-  });
+  // --- PERSISTENCE ---
+  useEffect(() => localStorage.setItem('tamadesk_dark', String(isDark)), [isDark]);
+  useEffect(() => localStorage.setItem('tamadesk_muted', String(isMuted)), [isMuted]);
+  useEffect(() => localStorage.setItem('tamadesk_engine', searchEngine), [searchEngine]);
+  useEffect(() => localStorage.setItem('tamadesk_shortcuts_v4', JSON.stringify(shortcuts)), [shortcuts]);
+  useEffect(() => localStorage.setItem('tamadesk_events_v4', JSON.stringify(localEvents)), [localEvents]);
+  useEffect(() => localStorage.setItem('tamadesk_memo_v4', memoText), [memoText]);
+  useEffect(() => localStorage.setItem('tamadesk_pet_v4', JSON.stringify(pet)), [pet]);
+  useEffect(() => localStorage.setItem('tamadesk_points_v4', String(points)), [points]);
+  useEffect(() => localStorage.setItem('tamadesk_attendance_v4', JSON.stringify(attendedDates)), [attendedDates]);
+  useEffect(() => localStorage.setItem('tamadesk_decor_owned_v4', JSON.stringify(ownedDecor)), [ownedDecor]);
+  useEffect(() => localStorage.setItem('tamadesk_decor_eq_v4', JSON.stringify(equippedDecor)), [equippedDecor]);
+  useEffect(() => localStorage.setItem('tamadesk_room_palette_v4', roomPalette), [roomPalette]);
 
-  // Search Engine State
-  const [engine, setEngine] = useState<keyof typeof SEARCH_ENGINES>(() => {
-    return (localStorage.getItem('tama_search_engine') as keyof typeof SEARCH_ENGINES) || 'G';
-  });
-  const [searchQuery, setSearchQuery] = useState('');
-
-  // 6 Shortcuts State
-  const [shortcuts, setShortcuts] = useState<ShortcutItem[]>(() => {
-    const saved = localStorage.getItem('tama_shortcuts_toss');
-    return saved ? JSON.parse(saved) : INITIAL_SHORTCUTS;
-  });
-  const [editingShortcut, setEditingShortcut] = useState<ShortcutItem | null>(null);
-
-  // Productivity Hub: Tabs ('todo' | 'memo') + Pomodoro Focus Timer
-  const [noteTab, setNoteTab] = useState<'todo' | 'memo'>('todo');
-  const [todos, setTodos] = useState<TodoItem[]>(() => {
-    const saved = localStorage.getItem('tama_todos_toss');
-    return saved ? JSON.parse(saved) : INITIAL_TODOS;
-  });
-  const [newTodoText, setNewTodoText] = useState('');
-  const [memo, setMemo] = useState<string>(() => {
-    return (
-      localStorage.getItem('tama_memo_toss') ||
-      `📌 오픈소스 개선 프로젝트 메모\n• 기존 육성 방식을 넘어 진화 시스템, 미니게임, 방 꾸미기, 출석체크, 바로가기/일정 대시보드 통합\n• 다마고치가 화면 전체를 자유롭게 산책하며 사용자와 상호작용합니다.`
-    );
-  });
-
-  // Pomodoro Timer (25m default)
-  const [pomoSeconds, setPomoSeconds] = useState(25 * 60);
-  const [pomoRunning, setPomoRunning] = useState(false);
-
-  // Calendar & Attendance State
-  const todayStr = '2026-11-30';
-  const [attendedDates, setAttendedDates] = useState<string[]>(() => {
-    const saved = localStorage.getItem('tama_attendance_toss');
-    return saved ? JSON.parse(saved) : ['2026-11-26', '2026-11-27', '2026-11-28', '2026-11-29'];
-  });
-  const [selectedDate, setSelectedDate] = useState<string>(todayStr);
-  const [schedules, setSchedules] = useState<Record<string, string[]>>(() => {
-    const saved = localStorage.getItem('tama_schedules_toss');
-    return saved
-      ? JSON.parse(saved)
-      : {
-          '2026-11-28': ['오픈소스 후보 비교 분석'],
-          '2026-11-30': ['토스 스타일 UI/UX & 자유 이동 다마고치 발표', '신규 기능 시연'],
-        };
-  });
-  const [newScheduleText, setNewScheduleText] = useState('');
-
-  // Pet & Economy State
-  const [coins, setCoins] = useState<number>(() => {
-    const saved = localStorage.getItem('tama_coins_toss');
-    return saved ? Number(saved) : 240;
-  });
-  const [ownedItems, setOwnedItems] = useState<string[]>(() => {
-    const saved = localStorage.getItem('tama_owned_items_toss');
-    return saved ? JSON.parse(saved) : ['plant', 'star'];
-  });
-  const [equippedItems, setEquippedItems] = useState<string[]>(() => {
-    const saved = localStorage.getItem('tama_equipped_items_toss');
-    return saved ? JSON.parse(saved) : ['plant', 'star'];
-  });
-  const [roomWall, setRoomWall] = useState<string>(() => {
-    return localStorage.getItem('tama_room_wall_toss') || 'toss_blue';
-  });
-
-  // --- FREE-ROAMING TAMAGOTCHI STATE ---
-  const [isRoaming, setIsRoaming] = useState<boolean>(true);
-  const [roamPos, setRoamPos] = useState<{ x: number; y: number }>({ x: 46, y: 40 });
-  const [facingLeft, setFacingLeft] = useState<boolean>(false);
-  const [roamBubble, setRoamBubble] = useState<string>(
-    '페이지 안을 자유롭게 산책 중이에요! 드래그하거나 클릭해 보세요 🐾'
-  );
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  const [pet, setPet] = useState<{
-    name: string;
-    fullness: number;
-    happiness: number;
-    energy: number;
-    exp: number;
-    poops: number;
-    state: PetState;
-    stage: PetStage;
-    variant: PetVariant;
-    statusMsg: string;
-  }>({
-    name: '타마',
-    fullness: 92,
-    happiness: 96,
-    energy: 88,
-    exp: 50,
-    poops: 0,
-    state: 'idle',
-    stage: 'baby',
-    variant: 'good',
-    statusMsg: '자유 산책 모드로 화면을 돌아다니고 있어요!',
-  });
-
-  // Modals: 'minigame' | 'room' | 'evolution' | null
-  const [activeModal, setActiveModal] = useState<'minigame' | 'room' | 'evolution' | null>(null);
-
-  // Mini-game states
-  const [rpsResult, setRpsResult] = useState<string | null>(null);
-  const [starScore, setStarScore] = useState<number>(0);
-  const [starTarget, setStarTarget] = useState<{ x: number; y: number }>({ x: 50, y: 50 });
-  const [isStarPlaying, setIsStarPlaying] = useState<boolean>(false);
-
-  // Save states
-  useEffect(() => localStorage.setItem('tama_toss_dark', String(isDark)), [isDark]);
-  useEffect(() => localStorage.setItem('tama_search_engine', engine), [engine]);
-  useEffect(() => localStorage.setItem('tama_shortcuts_toss', JSON.stringify(shortcuts)), [shortcuts]);
-  useEffect(() => localStorage.setItem('tama_todos_toss', JSON.stringify(todos)), [todos]);
-  useEffect(() => localStorage.setItem('tama_memo_toss', memo), [memo]);
-  useEffect(() => localStorage.setItem('tama_attendance_toss', JSON.stringify(attendedDates)), [attendedDates]);
-  useEffect(() => localStorage.setItem('tama_schedules_toss', JSON.stringify(schedules)), [schedules]);
-  useEffect(() => localStorage.setItem('tama_coins_toss', String(coins)), [coins]);
-  useEffect(() => {
-    localStorage.setItem('tama_owned_items_toss', JSON.stringify(ownedItems));
-    localStorage.setItem('tama_equipped_items_toss', JSON.stringify(equippedItems));
-    localStorage.setItem('tama_room_wall_toss', roomWall);
-  }, [ownedItems, equippedItems, roomWall]);
-
-  // Pomodoro Timer Loop
-  useEffect(() => {
-    if (!pomoRunning) return;
-    const interval = setInterval(() => {
-      setPomoSeconds((s) => {
-        if (s <= 1) {
-          setPomoRunning(false);
-          playSound('coin');
-          setCoins((c) => c + 40);
-          setPet((p) => ({ ...p, exp: p.exp + 25, statusMsg: '집중 타이머 완료! +40P & +25 EXP 획득 🔥' }));
-          return 25 * 60;
-        }
-        return s - 1;
-      });
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [pomoRunning]);
-
-  // Autonomous Free-Roaming Movement Loop
-  useEffect(() => {
-    if (!isRoaming || pet.state === 'sleeping') return;
-
-    const roamTimer = setInterval(() => {
-      const spot = ROAM_LANDMARKS[Math.floor(Math.random() * ROAM_LANDMARKS.length)];
-      const jitterX = (Math.random() - 0.5) * 12;
-      const jitterY = (Math.random() - 0.5) * 10;
-      const nextX = Math.max(12, Math.min(86, spot.x + jitterX));
-      const nextY = Math.max(16, Math.min(72, spot.y + jitterY));
-      setFacingLeft(nextX < roamPos.x);
-      setRoamPos({ x: nextX, y: nextY });
-      setRoamBubble(spot.msg);
-    }, 4200);
-
-    return () => clearInterval(roamTimer);
-  }, [isRoaming, pet.state, roamPos.x]);
-
-  // Automatic Pet Stat & Evolution Loop
+  // --- IMMORTAL PET GENTLE LOOP (Floors at 15%, NEVER dies) ---
   useEffect(() => {
     const timer = setInterval(() => {
       setPet((prev) => {
-        if (prev.state === 'dead') return prev;
-        let { name, fullness, happiness, energy, exp, poops, state, stage, variant, statusMsg } = prev;
+        const nextFullness =
+          prev.state === 'sleeping'
+            ? Math.max(15, prev.fullness - 0.3)
+            : Math.max(15, prev.fullness - 0.8);
+        const nextEnergy =
+          prev.state === 'sleeping'
+            ? Math.min(100, prev.energy + 3)
+            : Math.max(15, prev.energy - 0.5);
+        const nextCleanliness = Math.max(20, prev.cleanliness - 0.3);
 
-        if (state === 'sleeping') {
-          energy = Math.min(100, energy + 4);
-          fullness = Math.max(0, fullness - 0.4);
-        } else {
-          fullness = Math.max(0, fullness - 0.6);
-          happiness = Math.max(0, happiness - 0.3);
-          energy = Math.max(0, energy - 0.3);
+        let statusNote = prev.statusNote;
+        if (nextFullness <= 25 && prev.state !== 'sleeping') {
+          statusNote = '조금 출출해 보입니다. 가볍게 간식을 챙겨주세요.';
+        } else if (nextEnergy <= 25 && prev.state !== 'sleeping') {
+          statusNote = '피곤해 보입니다. 잠시 휴식을 취하게 해주세요.';
         }
 
-        if (stage === 'egg' && exp >= 20) {
-          stage = 'baby';
-          statusMsg = '축하해요! 알에서 베이비(BABY)로 부화했어요 🐣';
-          setRoamBubble('알에서 깨어났어요! 반가워요 🐣');
-          playSound('happy');
-        } else if (stage === 'baby' && exp >= 60) {
-          stage = 'teen';
-          statusMsg = '무럭무럭 자라 청소년기(TEEN)로 진화했어요 🌱';
-          setRoamBubble('청소년기로 진화했어요! 더 빠르게 산책할 수 있어요 🌱');
-          playSound('happy');
-        } else if (stage === 'teen' && exp >= 120) {
-          stage = 'adult';
-          statusMsg = '멋진 성체(ADULT) 다마고치로 성장했어요 ✨';
-          setRoamBubble('짜잔! 성체 다마고치로 진화했어요 ✨');
-          playSound('happy');
-        } else if (stage === 'adult' && exp >= 200) {
-          stage = 'king';
-          statusMsg = '최종 진화 달성! 왕관을 쓴 킹(KING) 다마고치가 되었어요 👑';
-          setRoamBubble('전설의 킹 다마고치 등극! 👑');
-          playSound('happy');
-        }
-
-        return { name, fullness, happiness, energy, exp, poops, state, stage, variant, statusMsg };
+        return {
+          ...prev,
+          fullness: nextFullness,
+          energy: nextEnergy,
+          cleanliness: nextCleanliness,
+          lastUpdated: Date.now(),
+          statusNote,
+        };
       });
-    }, 3500);
+    }, 30000); // Very slow 30-second interval
     return () => clearInterval(timer);
   }, []);
 
-  // Handlers
-  const movePetToSpot = (xPercent: number, yPercent: number, customMsg?: string) => {
-    playSound('blip');
-    if (!isRoaming) setIsRoaming(true);
-    setFacingLeft(xPercent < roamPos.x);
-    setRoamPos({ x: xPercent, y: yPercent });
-    if (customMsg) {
-      setRoamBubble(customMsg);
-    }
-  };
+  // --- FREE-ROAMING MOVEMENT LOOP ---
+  useEffect(() => {
+    if (!isRoaming || pet.state === 'sleeping') return;
+    const timer = setInterval(() => {
+      const spot = ROAM_SPOTS[Math.floor(Math.random() * ROAM_SPOTS.length)];
+      const nextX = Math.max(10, Math.min(88, spot.x + (Math.random() - 0.5) * 14));
+      const nextY = Math.max(16, Math.min(82, spot.y + (Math.random() - 0.5) * 12));
+      setFacingLeft(nextX < roamPos.x);
+      setRoamPos({ x: nextX, y: nextY });
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [isRoaming, pet.state, roamPos.x]);
 
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!searchQuery.trim()) return;
-    playSound('blip');
-    movePetToSpot(32, 18, `${SEARCH_ENGINES[engine].name} 검색 완료! +5 EXP 획득 🔍`);
-    const targetUrl = SEARCH_ENGINES[engine].url + encodeURIComponent(searchQuery.trim());
-    window.open(targetUrl, '_blank', 'noopener,noreferrer');
-    setPet((prev) => ({
-      ...prev,
-      exp: prev.exp + 5,
-      statusMsg: `${SEARCH_ENGINES[engine].name} 검색으로 +5 EXP를 획득했어요`,
-    }));
-    setSearchQuery('');
-  };
-
-  const handleAttendance = () => {
-    if (attendedDates.includes(todayStr)) {
-      playSound('error');
-      return;
-    }
-    playSound('coin');
-    setAttendedDates((prev) => [...prev, todayStr]);
-    setCoins((c) => c + 50);
-    movePetToSpot(72, 55, '출석 체크 보상 +50원 & +20 EXP 도착! 🎉');
-    setPet((prev) => ({
-      ...prev,
-      exp: prev.exp + 20,
-      happiness: Math.min(100, prev.happiness + 15),
-      statusMsg: '오늘 출석 체크 완료! +50P와 +20 EXP를 받았어요 🎉',
-    }));
-  };
-
-  const handleToggleTodo = (id: number) => {
-    playSound('coin');
-    setTodos((prev) =>
-      prev.map((t) => {
-        if (t.id === id) {
-          const nextDone = !t.done;
-          if (nextDone) {
-            setCoins((c) => c + t.reward);
-            setPet((p) => ({
-              ...p,
-              exp: p.exp + 10,
-              statusMsg: `미션 완료! +${t.reward}P & +10 EXP를 받았어요 ✅`,
-            }));
-            movePetToSpot(68, 28, `미션 클리어! +${t.reward}P 적립 완료 💙`);
-          }
-          return { ...t, done: nextDone };
+  // --- GOOGLE CALENDAR SYNC ---
+  const syncGoogleEvents = useCallback(
+    async (tokenOverride?: string) => {
+      const token = tokenOverride || googleAccessToken;
+      if (!token) return;
+      setIsSyncingGoogle(true);
+      setGoogleError(null);
+      try {
+        const fetched = await listGoogleCalendarEvents(token, viewYear, viewMonth);
+        setGoogleEvents(fetched);
+      } catch (err: any) {
+        if (err?.message === 'AUTH_EXPIRED') {
+          setGoogleAccessToken(null);
+          setGoogleUser(null);
+          setGoogleEvents([]);
+          setGoogleError('Google 로그인 세션이 만료되었습니다. 다시 로그인해 주세요.');
+          setGoogleModalOpen(true);
+        } else {
+          setGoogleError(err?.message || '동기화 중 오류가 발생했습니다.');
         }
-        return t;
-      })
-    );
+      } finally {
+        setIsSyncingGoogle(false);
+      }
+    },
+    [googleAccessToken, viewYear, viewMonth]
+  );
+
+  // Re-fetch Google events when changing month while signed in
+  useEffect(() => {
+    if (googleAccessToken) {
+      syncGoogleEvents();
+    }
+  }, [viewYear, viewMonth, googleAccessToken, syncGoogleEvents]);
+
+  const handleGoogleLogin = async (clientId: string) => {
+    setGoogleError(null);
+    try {
+      const { accessToken } = await requestGoogleAccessToken(clientId);
+      const userInfo = await fetchGoogleUserInfo(accessToken);
+      setGoogleAccessToken(accessToken);
+      setGoogleUser(userInfo);
+      await syncGoogleEvents(accessToken);
+      setGoogleModalOpen(false);
+      showToast(`${userInfo.name} 계정으로 Google 캘린더가 연동되었습니다.`);
+      addPetBond(10, 15, 'Google 캘린더를 연동해 친밀도가 올랐습니다.');
+    } catch (err: any) {
+      setGoogleError(err?.message || 'Google 로그인에 실패했습니다.');
+    }
   };
 
-  const handleAddTodo = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newTodoText.trim()) return;
-    playSound('blip');
-    setTodos((prev) => [...prev, { id: Date.now(), text: newTodoText.trim(), done: false, reward: 15 }]);
-    setNewTodoText('');
+  const handleGoogleLogout = () => {
+    if (googleAccessToken) {
+      revokeGoogleAccessToken(googleAccessToken);
+    }
+    setGoogleAccessToken(null);
+    setGoogleUser(null);
+    setGoogleEvents([]);
+    showToast('Google 캘린더 연동이 해제되었습니다.');
   };
 
-  const handleDeleteTodo = (id: number) => {
-    playSound('blip');
-    setTodos((prev) => prev.filter((t) => t.id !== id));
-  };
+  // --- PET AFFINITY & CARE ACTIONS ---
+  const addPetBond = useCallback(
+    (affinityDelta: number, pointsDelta: number, note: string, stateOverride?: PetData['state']) => {
+      setPoints((p) => p + pointsDelta);
+      setPet((prev) => {
+        const nextAffinity = prev.affinity + affinityDelta;
+        const nextStage = getStageFromAffinity(nextAffinity);
+        const evolved = nextStage !== prev.stage;
+        if (evolved) {
+          playPetSound('bond', isMuted);
+          const stageLabel = AFFINITY_STAGES.find((s) => s.stage === nextStage)?.label || nextStage;
+          showToast(`친밀도가 쌓여 타마가 '${stageLabel}' 단계로 성장했습니다.`);
+        }
+        return {
+          ...prev,
+          affinity: nextAffinity,
+          stage: nextStage,
+          state: stateOverride || prev.state,
+          statusNote: evolved ? `친밀도가 깊어져 다음 단계로 성장했습니다.` : note,
+          lastUpdated: Date.now(),
+        };
+      });
+    },
+    [isMuted, showToast]
+  );
 
-  const handleAddSchedule = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newScheduleText.trim()) return;
-    playSound('blip');
-    setSchedules((prev) => ({
-      ...prev,
-      [selectedDate]: [...(prev[selectedDate] || []), newScheduleText.trim()],
-    }));
-    setNewScheduleText('');
-  };
-
-  const handleRemoveSchedule = (date: string, idx: number) => {
-    playSound('blip');
-    setSchedules((prev) => ({
-      ...prev,
-      [date]: (prev[date] || []).filter((_, i) => i !== idx),
-    }));
-  };
-
-  // Pet Actions (Bottom-right 4 buttons: FEED, PLAY, CLEAN, SLEEP)
-  const feedPet = () => {
+  const handleFeed = () => {
     if (pet.state === 'sleeping') {
-      playSound('error');
-      setRoamBubble('잠자는 중에는 간식을 먹을 수 없어요 💤');
+      showToast('휴식 중입니다. 먼저 깨워주세요.');
       return;
     }
-    playSound('eat');
-    setRoamBubble('냠냠! 맛있는 간식 고마워요 🍔 (+10 EXP)');
-    setPet((prev) => ({
-      ...prev,
-      state: 'eating',
-      fullness: Math.min(100, prev.fullness + 22),
-      exp: prev.exp + 10,
-      statusMsg: '맛있는 간식을 먹고 포만감과 경험치가 올랐어요 (+10 EXP)',
-    }));
+    playPetSound('feed', isMuted);
+    setPet((prev) => {
+      const nextAffinity = prev.affinity + 4;
+      return {
+        ...prev,
+        fullness: Math.min(100, prev.fullness + 22),
+        affinity: nextAffinity,
+        stage: getStageFromAffinity(nextAffinity),
+        state: 'eating',
+        statusNote: '맛있게 간식을 먹고 친밀도가 올랐습니다.',
+        lastUpdated: Date.now(),
+      };
+    });
     setTimeout(() => {
       setPet((prev) => (prev.state === 'eating' ? { ...prev, state: 'idle' } : prev));
-    }, 1800);
+    }, 1500);
   };
 
-  const playWithPet = () => {
-    if (pet.state === 'sleeping') {
-      playSound('error');
-      setRoamBubble('잠자는 중이에요! 먼저 깨워주세요 💤');
-      return;
-    }
-    playSound('happy');
-    setActiveModal('minigame');
-    setRoamBubble('신나는 미니게임으로 포인트를 모아봐요! 🎮');
-    setPet((prev) => ({
-      ...prev,
-      state: 'playing',
-      happiness: Math.min(100, prev.happiness + 15),
-      energy: Math.max(0, prev.energy - 5),
-      exp: prev.exp + 10,
-      statusMsg: '미니게임으로 포인트와 경험치를 획득해 보세요 🎮',
-    }));
+  const handlePetClean = () => {
+    playPetSound('tap', isMuted);
+    setPet((prev) => {
+      const nextAffinity = prev.affinity + 5;
+      return {
+        ...prev,
+        cleanliness: 100,
+        affinity: nextAffinity,
+        stage: getStageFromAffinity(nextAffinity),
+        state: 'happy',
+        statusNote: '쓰다듬고 주변을 정돈해 기분이 좋아졌습니다.',
+        lastUpdated: Date.now(),
+      };
+    });
     setTimeout(() => {
-      setPet((prev) => (prev.state === 'playing' ? { ...prev, state: 'idle' } : prev));
-    }, 2000);
+      setPet((prev) => (prev.state === 'happy' ? { ...prev, state: 'idle' } : prev));
+    }, 1500);
   };
 
-  const cleanPet = () => {
-    playSound('blip');
-    setRoamBubble('반짝반짝 깨끗해졌어요! 기분 최고 ✨');
-    if (pet.poops > 0) {
-      setCoins((c) => c + 15);
-      setPet((prev) => ({
-        ...prev,
-        poops: 0,
-        happiness: Math.min(100, prev.happiness + 12),
-        exp: prev.exp + 10,
-        statusMsg: '깨끗하게 청소 완료! 보너스 +15P 획득 ✨',
-      }));
-    } else {
-      setPet((prev) => ({
-        ...prev,
-        happiness: Math.min(100, prev.happiness + 5),
-        exp: prev.exp + 5,
-        statusMsg: '주변을 깨끗하게 정돈했어요 (+5 EXP) ✨',
-      }));
-    }
-  };
-
-  const toggleSleep = () => {
-    playSound('blip');
+  const handleToggleSleep = () => {
     setPet((prev) => {
       const nextSleeping = prev.state !== 'sleeping';
-      setRoamBubble(nextSleeping ? '쿨쿨... 에너지를 충전할게요 🌙' : '굿모닝! 다시 산책 시작! ☀️');
+      playPetSound(nextSleeping ? 'sleep' : 'tap', isMuted);
       return {
         ...prev,
         state: nextSleeping ? 'sleeping' : 'idle',
-        statusMsg: nextSleeping
-          ? '다마고치가 잠들어 에너지를 회복하고 있어요 🌙'
-          : '다마고치가 상쾌하게 깨어났어요 ☀️',
+        energy: nextSleeping ? prev.energy : Math.min(100, prev.energy + 10),
+        statusNote: nextSleeping ? '쿠션 위에서 편안하게 잠들었습니다.' : '충분히 쉬고 상쾌하게 깨어났습니다.',
       };
     });
   };
 
-  const forceEvolve = () => {
-    playSound('happy');
-    const order: PetStage[] = ['egg', 'baby', 'teen', 'adult', 'king'];
-    const nextIdx = (order.indexOf(pet.stage) + 1) % order.length;
-    const nextStage = order[nextIdx];
-    const stageExpMap: Record<PetStage, number> = {
-      egg: 0,
-      baby: 25,
-      teen: 65,
-      adult: 125,
-      king: 210,
-    };
-    setRoamBubble(`짜잔! [${nextStage.toUpperCase()}] 단계로 진화했어요 🌟`);
+  const handleOpenPlay = () => {
+    if (pet.state === 'sleeping') {
+      showToast('수면 중입니다. 먼저 깨운 뒤 놀아주세요.');
+      return;
+    }
+    playPetSound('bond', isMuted);
     setPet((prev) => ({
       ...prev,
-      stage: nextStage,
-      exp: stageExpMap[nextStage],
-      statusMsg: `[${nextStage.toUpperCase()}] 단계로 진화했습니다 🌟`,
+      state: 'playing',
+      statusNote: '신나게 미니게임을 즐길 준비가 되었습니다.',
+    }));
+    setPetModal('minigame');
+    setTimeout(() => {
+      setPet((prev) => (prev.state === 'playing' ? { ...prev, state: 'idle' } : prev));
+    }, 2600);
+  };
+
+  const handleSelectForm = (form: PetForm) => {
+    playPetSound('tap', isMuted);
+    const info = PET_FORMS.find((f) => f.id === form);
+    setPet((prev) => ({
+      ...prev,
+      form,
+      name: info?.name || prev.name,
+      statusNote: `'${info?.name || form}' 형태로 변경되었습니다.`,
     }));
   };
 
-  // Minigame 1: Rock Paper Scissors
-  const playRPS = (choice: '가위' | '바위' | '보') => {
-    const options: ('가위' | '바위' | '보')[] = ['가위', '바위', '보'];
-    const petChoice = options[Math.floor(Math.random() * 3)];
-    if (choice === petChoice) {
-      playSound('blip');
-      setRpsResult(`비겼어요! (나: ${choice} vs 타마: ${petChoice}) • +10P 적립`);
-      setCoins((c) => c + 10);
-      setPet((p) => ({ ...p, exp: p.exp + 8 }));
-    } else if (
-      (choice === '가위' && petChoice === '보') ||
-      (choice === '바위' && petChoice === '가위') ||
-      (choice === '보' && petChoice === '바위')
-    ) {
-      playSound('coin');
-      setRpsResult(`이겼어요! 🎉 (나: ${choice} vs 타마: ${petChoice}) • +30P & +20 EXP`);
-      setCoins((c) => c + 30);
-      setPet((p) => ({ ...p, exp: p.exp + 20, happiness: Math.min(100, p.happiness + 15) }));
-    } else {
-      playSound('error');
-      setRpsResult(`아쉽게 졌어요 (나: ${choice} vs 타마: ${petChoice}) • 참가 보상 +5P`);
-      setCoins((c) => c + 5);
-      setPet((p) => ({ ...p, exp: p.exp + 5 }));
-    }
+  const handleDailyCheckIn = () => {
+    if (attendedDates.includes(TODAY_KEY)) return;
+    playPetSound('bond', isMuted);
+    setAttendedDates((prev) => [...prev, TODAY_KEY]);
+    addPetBond(12, 30, '오늘 출석을 완료해 친밀도가 크게 올랐습니다.');
+    showToast('출석 체크 완료 · 친밀도 +12, 포인트 +30');
   };
 
-  // Minigame 2: Star Catch
-  const catchStar = () => {
-    playSound('coin');
-    setStarScore((s) => s + 1);
-    setCoins((c) => c + 5);
-    setPet((p) => ({ ...p, exp: p.exp + 5 }));
-    setStarTarget({
-      x: Math.floor(Math.random() * 75) + 12,
-      y: Math.floor(Math.random() * 65) + 18,
+  // --- COMBINED EVENTS & CRUD HANDLERS ---
+  const allEvents = useMemo(() => {
+    const merged = [...googleEvents, ...localEvents];
+    return merged.sort((a, b) => {
+      if (a.date !== b.date) return a.date.localeCompare(b.date);
+      if (a.allDay && !b.allDay) return -1;
+      if (!a.allDay && b.allDay) return 1;
+      return (a.startTime || '').localeCompare(b.startTime || '');
     });
-  };
+  }, [googleEvents, localEvents]);
 
-  // Room Shop Toggle/Buy
-  const handleItemAction = (item: RoomItem) => {
-    if (ownedItems.includes(item.id)) {
-      playSound('blip');
-      setEquippedItems((prev) =>
-        prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id]
-      );
-    } else {
-      if (coins < item.price) {
-        playSound('error');
-        alert('포인트가 부족해요! 오늘의 미션이나 출석 체크, 미니게임으로 포인트를 모아보세요.');
+  const filteredEvents = useMemo(() => {
+    return allEvents.filter((ev) => {
+      if (sourceFilter !== 'all' && ev.source !== sourceFilter) return false;
+      if (eventSearch.trim()) {
+        const q = eventSearch.trim().toLowerCase();
+        return (
+          ev.title.toLowerCase().includes(q) ||
+          (ev.location || '').toLowerCase().includes(q) ||
+          (ev.description || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [allEvents, sourceFilter, eventSearch]);
+
+  const eventsByDate = useMemo(() => {
+    const map: Record<string, CalendarEvent[]> = {};
+    for (const ev of filteredEvents) {
+      if (!map[ev.date]) map[ev.date] = [];
+      map[ev.date].push(ev);
+    }
+    return map;
+  }, [filteredEvents]);
+
+  const selectedDayEvents = eventsByDate[selectedDate] || [];
+
+  const handleSaveEvent = async (data: Omit<CalendarEvent, 'id' | 'source'>, existing?: CalendarEvent) => {
+    setIsSavingEvent(true);
+    try {
+      // UPDATE existing event
+      if (existing) {
+        if (existing.source === 'google' && existing.googleEventId && googleAccessToken) {
+          const updated = await updateGoogleCalendarEvent(googleAccessToken, existing.googleEventId, data);
+          setGoogleEvents((prev) => prev.map((e) => (e.id === existing.id ? updated : e)));
+          showToast('Google 캘린더 일정이 수정되었습니다.');
+        } else {
+          setLocalEvents((prev) => prev.map((e) => (e.id === existing.id ? { ...e, ...data } : e)));
+          showToast('일정이 수정되었습니다.');
+        }
+        playPetSound('tap', isMuted);
         return;
       }
-      playSound('coin');
-      setCoins((c) => c - item.price);
-      setOwnedItems((prev) => [...prev, item.id]);
-      setEquippedItems((prev) => [...prev, item.id]);
+
+      // CREATE new event
+      if (googleAccessToken) {
+        const created = await createGoogleCalendarEvent(googleAccessToken, data);
+        setGoogleEvents((prev) => [...prev, created]);
+        showToast('Google 캘린더에 새 일정이 추가되었습니다.');
+      } else {
+        const newLocal: CalendarEvent = {
+          ...data,
+          id: `local_${Date.now()}`,
+          source: 'local',
+        };
+        setLocalEvents((prev) => [...prev, newLocal]);
+        showToast('새 일정이 추가되었습니다.');
+      }
+      playPetSound('complete', isMuted);
+      addPetBond(6, 10, '새 일정을 등록해 친밀도가 올랐습니다.');
+    } catch (err: any) {
+      if (err?.message === 'AUTH_EXPIRED') {
+        handleGoogleLogout();
+        setGoogleError('Google 로그인 세션이 만료되어 다시 로그인이 필요합니다.');
+        setGoogleModalOpen(true);
+      } else {
+        showToast(err?.message || '일정 저장 중 오류가 발생했습니다.');
+      }
+    } finally {
+      setIsSavingEvent(false);
     }
   };
 
-  const getSpriteKey = (): keyof typeof SPRITES => {
-    if (pet.state === 'dead') return 'dead';
-    if (pet.stage === 'adult') return `adult_${pet.variant}` as keyof typeof SPRITES;
-    return pet.stage;
+  const handleDeleteEvent = async (ev: CalendarEvent) => {
+    setIsSavingEvent(true);
+    try {
+      if (ev.source === 'google' && ev.googleEventId && googleAccessToken) {
+        await deleteGoogleCalendarEvent(googleAccessToken, ev.googleEventId);
+        setGoogleEvents((prev) => prev.filter((e) => e.id !== ev.id));
+        showToast('Google 캘린더 일정이 삭제되었습니다.');
+      } else {
+        setLocalEvents((prev) => prev.filter((e) => e.id !== ev.id));
+        showToast('일정이 삭제되었습니다.');
+      }
+      playPetSound('tap', isMuted);
+    } catch (err: any) {
+      showToast(err?.message || '일정 삭제 중 오류가 발생했습니다.');
+    } finally {
+      setIsSavingEvent(false);
+    }
   };
 
-  const currentWallpaper = ROOM_WALLPAPERS.find((w) => w.id === roomWall) || ROOM_WALLPAPERS[0];
-
-  const daysInMonth = 30;
-  const calendarDays = Array.from({ length: daysInMonth }, (_, i) => {
-    const dayNum = i + 1;
-    const dateStr = `2026-11-${String(dayNum).padStart(2, '0')}`;
-    return { dayNum, dateStr };
-  });
-
-  const nextExpThreshold =
-    pet.stage === 'egg' ? 20 : pet.stage === 'baby' ? 60 : pet.stage === 'teen' ? 120 : pet.stage === 'adult' ? 200 : 300;
-
-  const formatPomo = (sec: number) => {
-    const m = String(Math.floor(sec / 60)).padStart(2, '0');
-    const s = String(sec % 60).padStart(2, '0');
-    return `${m}:${s}`;
+  const handleToggleEventCompleted = (ev: CalendarEvent) => {
+    if (ev.source !== 'local') return;
+    const nextDone = !ev.completed;
+    setLocalEvents((prev) => prev.map((e) => (e.id === ev.id ? { ...e, completed: nextDone } : e)));
+    if (nextDone) {
+      playPetSound('complete', isMuted);
+      addPetBond(8, 15, '일정을 완료해 친밀도와 포인트를 얻었습니다.');
+    }
   };
 
-  // Toss Theme Dynamic Classes
-  const bgCanvas = isDark ? 'bg-[#101013] text-[#f9fafb]' : 'bg-[#f2f4f6] text-[#191f28]';
-  const cardSurface = isDark
-    ? 'bg-[#17171c] text-[#f9fafb] shadow-[0_8px_30px_rgba(0,0,0,0.35)] rounded-[28px]'
-    : 'toss-card text-[#191f28]';
-  const subSurface = isDark ? 'bg-[#202027] text-[#e5e8eb]' : 'bg-[#f2f4f6] text-[#333d4b]';
-  const mutedText = isDark ? 'text-[#8b95a1]' : 'text-[#8b95a1]';
+  const handleQuickCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickTitle.trim()) return;
+    const [h, m] = quickTime.split(':').map(Number);
+    const endH = String(Math.min(23, (h || 10) + 1)).padStart(2, '0');
+    const endTime = `${endH}:${String(m || 0).padStart(2, '0')}`;
+    await handleSaveEvent({
+      title: quickTitle.trim(),
+      date: selectedDate,
+      allDay: false,
+      startTime: quickTime,
+      endTime,
+      location: '',
+      description: '',
+      color: 'blue',
+      completed: false,
+    });
+    setQuickTitle('');
+  };
+
+  // --- SHORTCUT CRUD ---
+  const handleSaveShortcut = (title: string, url: string, existingId?: string) => {
+    playPetSound('tap', isMuted);
+    if (existingId) {
+      setShortcuts((prev) => prev.map((s) => (s.id === existingId ? { ...s, title, url } : s)));
+      showToast('바로가기가 수정되었습니다.');
+    } else {
+      setShortcuts((prev) => [...prev, { id: `sc_${Date.now()}`, title, url }]);
+      showToast('새 바로가기가 추가되었습니다.');
+    }
+  };
+
+  const handleDeleteShortcut = (id: string) => {
+    playPetSound('tap', isMuted);
+    setShortcuts((prev) => prev.filter((s) => s.id !== id));
+    showToast('바로가기가 삭제되었습니다.');
+  };
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = searchQuery.trim();
+    if (!q) return;
+    playPetSound('tap', isMuted);
+    // If looks like a URL, open directly
+    if (/^(https?:\/\/)?([\w-]+\.)+[\w-]{2,}(\/\S*)?$/i.test(q) && !q.includes(' ')) {
+      const target = /^https?:\/\//i.test(q) ? q : `https://${q}`;
+      window.open(target, '_blank', 'noopener,noreferrer');
+    } else {
+      window.open(SEARCH_ENGINES[searchEngine].url + encodeURIComponent(q), '_blank', 'noopener,noreferrer');
+    }
+    addPetBond(2, 0, `${SEARCH_ENGINES[searchEngine].name}에서 정보를 찾았습니다.`);
+    setSearchQuery('');
+  };
+
+  // --- ROOM DECOR HANDLER ---
+  const handleToggleOrBuyDecor = (item: RoomDecorItem) => {
+    if (ownedDecor.includes(item.id)) {
+      playPetSound('tap', isMuted);
+      setEquippedDecor((prev) =>
+        prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id]
+      );
+      return;
+    }
+    if (points < item.price) {
+      showToast('포인트가 부족합니다. 일정을 관리하거나 미니게임으로 모아보세요.');
+      return;
+    }
+    playPetSound('bond', isMuted);
+    setPoints((p) => p - item.price);
+    setOwnedDecor((prev) => [...prev, item.id]);
+    setEquippedDecor((prev) => [...prev, item.id]);
+    showToast(`'${item.name}' 아이템을 구매하여 방에 배치했습니다.`);
+  };
+
+  // --- CALENDAR MONTH GRID BUILDER ---
+  const calendarCells = useMemo(() => {
+    const firstDay = new Date(viewYear, viewMonth, 1);
+    const startWeekday = firstDay.getDay(); // 0 = Sun
+    const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+    const prevMonthDays = new Date(viewYear, viewMonth, 0).getDate();
+
+    const cells: { dateKey: string; day: number; isCurrentMonth: boolean }[] = [];
+
+    for (let i = startWeekday - 1; i >= 0; i--) {
+      const d = new Date(viewYear, viewMonth - 1, prevMonthDays - i);
+      cells.push({ dateKey: formatDateKey(d), day: d.getDate(), isCurrentMonth: false });
+    }
+    for (let day = 1; day <= daysInMonth; day++) {
+      const d = new Date(viewYear, viewMonth, day);
+      cells.push({ dateKey: formatDateKey(d), day, isCurrentMonth: true });
+    }
+    const remaining = cells.length % 7 === 0 ? 0 : 7 - (cells.length % 7);
+    for (let i = 1; i <= remaining; i++) {
+      const d = new Date(viewYear, viewMonth + 1, i);
+      cells.push({ dateKey: formatDateKey(d), day: d.getDate(), isCurrentMonth: false });
+    }
+
+    return cells;
+  }, [viewYear, viewMonth]);
+
+  const goPrevMonth = () => {
+    if (viewMonth === 0) {
+      setViewYear((y) => y - 1);
+      setViewMonth(11);
+    } else {
+      setViewMonth((m) => m - 1);
+    }
+  };
+
+  const goNextMonth = () => {
+    if (viewMonth === 11) {
+      setViewYear((y) => y + 1);
+      setViewMonth(0);
+    } else {
+      setViewMonth((m) => m + 1);
+    }
+  };
+
+  const goToday = () => {
+    setViewYear(TODAY_DATE.getFullYear());
+    setViewMonth(TODAY_DATE.getMonth());
+    setSelectedDate(TODAY_KEY);
+  };
+
+  const affinityInfo = getAffinityInfo(pet.affinity);
+  const currentRoomTheme = ROOM_PALETTES.find((p) => p.id === roomPalette) || ROOM_PALETTES[0];
+  const checkedInToday = attendedDates.includes(TODAY_KEY);
+
+  // Surface tokens
+  const pageBg = isDark ? 'bg-[#101216] text-zinc-100' : 'bg-[#f8f9fa] text-zinc-900';
+  const cardBg = isDark
+    ? 'bg-[#16191f] border-zinc-800/90 text-zinc-100'
+    : 'bg-white border-zinc-200/90 text-zinc-900 shadow-[0_1px_2px_rgba(0,0,0,0.03)]';
+  const subBg = isDark ? 'bg-[#1e2129]' : 'bg-zinc-100/80';
+  const muted = isDark ? 'text-zinc-400' : 'text-zinc-500';
+  const borderCol = isDark ? 'border-zinc-800' : 'border-zinc-200';
 
   return (
-    <div
-      ref={containerRef}
-      className={`min-h-screen w-full flex flex-col justify-between p-4 sm:p-6 lg:px-10 lg:py-6 transition-colors duration-300 select-none relative overflow-hidden ${bgCanvas}`}
-    >
+    <div className={`min-h-screen w-full transition-colors duration-200 ${pageBg}`}>
       {/* =====================================================================
-          FREE-ROAMING TAMAGOTCHI OVERLAY (Walks freely across the entire page!)
+          FREE-ROAMING PET OVERLAY (Only active when user toggles Free-Roam)
          ===================================================================== */}
       <AnimatePresence>
         {isRoaming && (
           <motion.div
             drag
             dragMomentum={false}
-            animate={{
-              left: `${roamPos.x}%`,
-              top: `${roamPos.y}%`,
-            }}
-            transition={{
-              type: 'spring',
-              stiffness: 36,
-              damping: 14,
-            }}
+            animate={{ left: `${roamPos.x}%`, top: `${roamPos.y}%` }}
+            transition={{ type: 'spring', stiffness: 32, damping: 15 }}
             onClick={() => {
-              playSound('happy');
-              const reactions = [
-                '헤헤, 쓰다듬어 주셔서 기분이 좋아요! 💙 (+5 행복도)',
-                '저를 마우스로 드래그해서 원하는 카드 위에 올려둘 수 있어요 🐾',
-                '할 일을 체크하면 토스 포인트처럼 코인이 쌓여요! 💸',
-                '산책하는 거 너무 신나요! 🎵',
-              ];
-              setRoamBubble(reactions[Math.floor(Math.random() * reactions.length)]);
-              setPet((p) => ({ ...p, happiness: Math.min(100, p.happiness + 5), exp: p.exp + 2 }));
+              handlePetClean();
             }}
-            className="fixed z-40 -translate-x-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing flex flex-col items-center group"
+            className="fixed z-40 -translate-x-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing group flex flex-col items-center select-none"
             style={{ touchAction: 'none' }}
           >
-            {/* Toss-style Floating Speech Pill */}
-            <motion.div
-              key={roamBubble}
-              initial={{ opacity: 0, y: 6, scale: 0.94 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              className="mb-2.5 px-3.5 py-2 rounded-2xl bg-[#191f28]/95 text-white text-xs font-bold shadow-[0_8px_24px_rgba(0,0,0,0.18)] whitespace-nowrap flex items-center gap-2 backdrop-blur-md"
-            >
-              <span className="w-2 h-2 rounded-full bg-[#3182f6] animate-ping" />
-              <span>{roamBubble}</span>
-              <span className="text-[10px] bg-[#3182f6] text-white px-1.5 py-0.5 rounded-md font-extrabold">
-                {pet.stage.toUpperCase()}
-              </span>
-            </motion.div>
-
-            {/* Roaming Character Body */}
-            <div className="relative flex items-center justify-center p-2">
-              <div className="absolute bottom-0.5 w-14 h-3.5 bg-black/15 rounded-full blur-[3px]" />
-
-              {pet.state === 'sleeping' && (
-                <div className="absolute -top-3 -right-4 font-pixel text-[10px] text-[#3182f6] animate-pulse">
-                  Zz
-                </div>
-              )}
-              {pet.state === 'eating' && (
-                <div className="absolute -top-4 -right-4 text-base animate-bounce">🍔</div>
-              )}
-
-              <motion.div
-                animate={
-                  pet.state === 'sleeping'
-                    ? { y: [0, 2, 0] }
-                    : { y: [0, -9, 0], rotate: [0, -3, 3, 0] }
-                }
-                transition={{ repeat: Infinity, duration: pet.state === 'sleeping' ? 2.5 : 1.15 }}
-                className="relative z-10"
-              >
-                <PixelArt
-                  spriteKey={getSpriteKey()}
-                  isBlinking={pet.state !== 'sleeping'}
-                  scale={1.15}
-                  flipX={facingLeft}
-                />
-              </motion.div>
-            </div>
-
-            {/* Hover Mini Quick-Action Pill under Roaming Pet */}
-            <div className="opacity-0 group-hover:opacity-100 transition-opacity mt-1 flex items-center gap-1 bg-white text-[#191f28] px-2.5 py-1 rounded-full shadow-lg text-[11px] font-bold">
+            <div className="opacity-0 group-hover:opacity-100 transition-opacity mb-1.5 px-2.5 py-1 rounded-lg bg-zinc-900 text-white text-[11px] font-medium shadow-md whitespace-nowrap flex items-center gap-2">
+              <span>{pet.name} · {affinityInfo.bondTitle}</span>
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  feedPet();
-                }}
-                className="hover:bg-[#e8f3ff] hover:text-[#3182f6] px-2 py-0.5 rounded-full cursor-pointer transition-colors"
-              >
-                🍔 간식
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  playWithPet();
-                }}
-                className="hover:bg-[#e8f3ff] hover:text-[#3182f6] px-2 py-0.5 rounded-full cursor-pointer transition-colors"
-              >
-                🎮 게임
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  playSound('blip');
                   setIsRoaming(false);
                 }}
-                className="hover:bg-[#f2f4f6] px-2 py-0.5 rounded-full cursor-pointer text-[#8b95a1]"
+                className="text-blue-300 hover:underline cursor-pointer"
               >
-                🏠 독으로
+                방으로 복귀
               </button>
+            </div>
+            <div className="relative flex flex-col items-center">
+              <PixelPet
+                form={pet.form}
+                stage={pet.stage}
+                actionState={pet.state === 'idle' ? 'walking' : pet.state}
+                pixelSize={4.8}
+                flipX={facingLeft}
+                animateMotion={true}
+              />
+              <div className="w-12 h-2 bg-black/15 rounded-full blur-[2px] mx-auto mt-0.5" />
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
       {/* =====================================================================
-          TOP NAVIGATION BAR (Toss Super-App Style Header)
+          MINIMAL TOP NAVIGATION HEADER
          ===================================================================== */}
-      <header className="max-w-7xl w-full mx-auto flex flex-wrap items-center justify-between gap-3 pb-4 relative z-20">
-        {/* Left: Brand Identity */}
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-[14px] bg-[#3182f6] text-white flex items-center justify-center shadow-[0_4px_12px_rgba(49,130,246,0.3)] font-extrabold text-lg">
-            T
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="font-extrabold text-[18px] tracking-tight">타마고치 홈</h1>
-              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#e8f3ff] text-[#3182f6]">
-                자유 산책 모드
+      <header
+        className={`sticky top-0 z-30 h-14 border-b backdrop-blur-md ${
+          isDark ? 'bg-[#16191f]/90 border-zinc-800' : 'bg-white/90 border-zinc-200/90'
+        }`}
+      >
+        <div className="max-w-[1440px] mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
+          {/* Brand */}
+          <div className="flex items-center gap-3">
+            <div className="w-7 h-7 rounded-lg bg-[#1a73e8] text-white flex items-center justify-center font-bold text-xs tracking-tight">
+              TD
+            </div>
+            <div className="flex items-baseline gap-2.5">
+              <span className="font-semibold text-[15px] tracking-tight">TamaDesk</span>
+              <span className={`hidden sm:inline text-xs tabular-nums ${muted}`}>
+                {TODAY_DATE.getFullYear()}년 {TODAY_DATE.getMonth() + 1}월 {TODAY_DATE.getDate()}일
               </span>
             </div>
-            <p className={`text-xs font-medium ${mutedText}`}>
-              11월 30일 월요일 · {nowTime.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}
-            </p>
           </div>
-        </div>
 
-        {/* Right: Roam Switch + Pomodoro Focus + Toss Point Badge + Quick Feature Buttons */}
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Segmented Roam Mode Switch */}
-          <div className={`flex items-center p-1 rounded-2xl ${subSurface}`}>
+          {/* Right Controls: Google Calendar Auth + Subtle Utilities */}
+          <div className="flex items-center gap-2">
+            {/* Daily Attendance Subtle Button */}
             <button
-              onClick={() => {
-                playSound('happy');
-                setIsRoaming(true);
-                const spot = ROAM_LANDMARKS[Math.floor(Math.random() * ROAM_LANDMARKS.length)];
-                setRoamPos({ x: spot.x, y: spot.y });
-                setRoamBubble(spot.msg);
-              }}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                isRoaming
-                  ? 'bg-[#3182f6] text-white shadow-xs'
-                  : `${mutedText} hover:text-[#191f28]`
+              type="button"
+              onClick={handleDailyCheckIn}
+              disabled={checkedInToday}
+              className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                checkedInToday
+                  ? `${borderCol} ${muted} cursor-default`
+                  : isDark
+                  ? 'border-zinc-700 hover:bg-zinc-800 text-zinc-200 cursor-pointer'
+                  : 'border-zinc-200 hover:bg-zinc-50 text-zinc-700 cursor-pointer'
               }`}
             >
-              <Footprints size={13} />
-              <span>페이지 산책</span>
+              <CalendarCheck2 size={14} className={checkedInToday ? 'text-emerald-600' : 'text-[#1a73e8]'} />
+              <span>{checkedInToday ? '출석 완료' : '출석 체크'}</span>
             </button>
+
+            {/* Google Calendar Connect / Account Button */}
+            {googleUser ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => syncGoogleEvents()}
+                  disabled={isSyncingGoogle}
+                  title="Google 캘린더 새로고침"
+                  className={`p-2 rounded-lg border transition-colors cursor-pointer ${
+                    isDark ? 'border-zinc-800 hover:bg-zinc-800 text-zinc-300' : 'border-zinc-200 hover:bg-zinc-50 text-zinc-600'
+                  }`}
+                >
+                  <RefreshCw size={14} className={isSyncingGoogle ? 'animate-spin text-[#1a73e8]' : ''} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGoogleModalOpen(true)}
+                  className={`flex items-center gap-2 pl-2 pr-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                    isDark ? 'border-zinc-700 bg-zinc-800/60 hover:bg-zinc-800' : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100'
+                  }`}
+                >
+                  {googleUser.picture ? (
+                    <img src={googleUser.picture} alt="" className="w-5 h-5 rounded-full" />
+                  ) : (
+                    <span className="w-5 h-5 rounded-full bg-[#1a73e8] text-white text-[10px] flex items-center justify-center font-semibold">
+                      {googleUser.name.slice(0, 1)}
+                    </span>
+                  )}
+                  <span className="hidden sm:inline max-w-[120px] truncate">{googleUser.name}</span>
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setGoogleModalOpen(true)}
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                  isDark
+                    ? 'border-zinc-700 bg-zinc-800/60 hover:bg-zinc-800 text-zinc-100'
+                    : 'border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-800'
+                }`}
+              >
+                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24">
+                  <path
+                    fill="#4285F4"
+                    d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                  />
+                </svg>
+                <span>Google 캘린더 로그인</span>
+              </button>
+            )}
+
             <button
-              onClick={() => {
-                playSound('blip');
-                setIsRoaming(false);
-              }}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                !isRoaming
-                  ? 'bg-white text-[#191f28] shadow-xs'
-                  : `${mutedText} hover:text-[#191f28]`
+              type="button"
+              onClick={() => setIsMuted(!isMuted)}
+              title={isMuted ? '효과음 켜기' : '효과음 끄기'}
+              className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                isDark ? 'hover:bg-zinc-800 text-zinc-400' : 'hover:bg-zinc-100 text-zinc-500'
               }`}
             >
-              <Home size={13} />
-              <span>방 고정</span>
+              {isMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
             </button>
-          </div>
 
-          {/* Pomodoro Focus Timer Pill */}
-          <div className={`flex items-center gap-2 px-3.5 py-2 rounded-2xl text-xs font-bold ${cardSurface}`}>
-            <Timer size={14} className="text-[#3182f6]" />
-            <span className="font-mono text-xs font-extrabold">{formatPomo(pomoSeconds)}</span>
             <button
-              onClick={() => {
-                playSound('blip');
-                setPomoRunning(!pomoRunning);
-              }}
-              className="p-1 rounded-lg bg-[#e8f3ff] text-[#3182f6] hover:bg-[#d0e5ff] cursor-pointer"
-              title={pomoRunning ? '일시정지' : '25분 집중 시작'}
+              type="button"
+              onClick={() => setIsDark(!isDark)}
+              title={isDark ? '라이트 모드' : '다크 모드'}
+              className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                isDark ? 'hover:bg-zinc-800 text-zinc-400' : 'hover:bg-zinc-100 text-zinc-500'
+              }`}
             >
-              {pomoRunning ? <Pause size={11} /> : <Play size={11} />}
-            </button>
-            <button
-              onClick={() => {
-                playSound('blip');
-                setPomoRunning(false);
-                setPomoSeconds(25 * 60);
-              }}
-              className={`p-1 rounded-lg ${mutedText} hover:opacity-100 cursor-pointer`}
-              title="타이머 초기화"
-            >
-              <RotateCcw size={11} />
+              {isDark ? <Sun size={15} /> : <Moon size={15} />}
             </button>
           </div>
-
-          {/* Toss Point Style Coin Balance */}
-          <div className={`flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-extrabold ${cardSurface}`}>
-            <div className="w-4 h-4 rounded-full bg-[#3182f6] text-white flex items-center justify-center text-[10px] font-black">
-              P
-            </div>
-            <span>{coins.toLocaleString()}원</span>
-          </div>
-
-          {/* Daily Attendance Check-in CTA */}
-          <button
-            onClick={handleAttendance}
-            disabled={attendedDates.includes(todayStr)}
-            className={`flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
-              attendedDates.includes(todayStr)
-                ? `${subSurface} ${mutedText} cursor-default`
-                : 'bg-[#3182f6] hover:bg-[#1b64da] text-white shadow-[0_4px_14px_rgba(49,130,246,0.3)] active:scale-95'
-            }`}
-          >
-            <Flame size={14} />
-            <span>
-              {attendedDates.includes(todayStr) ? `${attendedDates.length}일 연속 출석` : '출석체크 +50원'}
-            </span>
-          </button>
-
-          {/* Feature Modals */}
-          <button
-            onClick={() => {
-              playSound('blip');
-              setActiveModal('room');
-            }}
-            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold cursor-pointer toss-card-interactive ${cardSurface}`}
-          >
-            <Palette size={14} className="text-[#3182f6]" />
-            <span>방 꾸미기</span>
-          </button>
-
-          <button
-            onClick={() => {
-              playSound('blip');
-              setActiveModal('minigame');
-            }}
-            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold cursor-pointer toss-card-interactive ${cardSurface}`}
-          >
-            <Gamepad2 size={14} className="text-[#3182f6]" />
-            <span>미니게임</span>
-          </button>
-
-          <button
-            onClick={() => {
-              playSound('blip');
-              setActiveModal('evolution');
-            }}
-            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold cursor-pointer toss-card-interactive ${cardSurface}`}
-          >
-            <Trophy size={14} className="text-[#f59e0b]" />
-            <span>진화도감</span>
-          </button>
         </div>
       </header>
 
       {/* =====================================================================
-          MAIN WORKSPACE GRID (Toss Bento Card Layout)
+          MAIN CONTAINER
          ===================================================================== */}
-      <main className="max-w-7xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5 my-auto py-1 relative z-10">
-        {/* LEFT SECTION (7 cols): Search Bar Card + 6 Shortcuts Grid */}
-        <div className="lg:col-span-7 flex flex-col justify-between gap-5">
-          {/* Search Engine Card */}
-          <div className={`p-6 ${cardSurface}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5">
-              <div>
-                <h2 className="text-[16px] font-extrabold tracking-tight">어디로 바로 연결할까요?</h2>
-                <p className={`text-xs font-medium mt-0.5 ${mutedText}`}>
-                  선호하는 검색엔진이 자동 저장되며, 검색 시 다마고치가 +5 EXP를 얻어요
-                </p>
-              </div>
-
-              {/* Toss Segmented Engine Pills */}
-              <div className={`flex items-center p-1 rounded-xl ${subSurface}`}>
-                {(Object.keys(SEARCH_ENGINES) as Array<keyof typeof SEARCH_ENGINES>).map((key) => {
-                  const active = engine === key;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => {
-                        playSound('blip');
-                        setEngine(key);
-                      }}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                        active
-                          ? 'bg-white text-[#191f28] shadow-2xs'
-                          : `${mutedText} hover:text-[#191f28]`
-                      }`}
-                    >
-                      {SEARCH_ENGINES[key].name}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
+      <main className="max-w-[1440px] mx-auto px-4 sm:px-6 py-5 space-y-5">
+        {/* SECTION 1: GOOGLE-STYLE SEARCH BAR & CHROME SHORTCUTS STRIP */}
+        <section className={`rounded-2xl border p-4 sm:p-5 ${cardBg}`}>
+          <div className="flex flex-col lg:flex-row lg:items-center gap-4">
+            {/* Search Omnibar */}
             <form
-              onSubmit={handleSearch}
-              className={`flex items-center gap-3 rounded-2xl px-4 py-3 transition-all focus-within:ring-2 focus-within:ring-[#3182f6] ${subSurface}`}
+              onSubmit={handleSearchSubmit}
+              className={`flex items-center gap-2 rounded-full border px-3.5 py-2 lg:w-[440px] shrink-0 transition-all focus-within:ring-2 focus-within:ring-[#1a73e8]/25 focus-within:border-[#1a73e8] ${
+                isDark ? 'bg-[#1e2129] border-zinc-700/80' : 'bg-[#f8f9fa] border-zinc-200'
+              }`}
             >
-              <div className="relative flex items-center">
-                <select
-                  value={engine}
-                  onChange={(e) => {
-                    playSound('blip');
-                    setEngine(e.target.value as keyof typeof SEARCH_ENGINES);
-                  }}
-                  aria-label="검색엔진 선택"
-                  className={`appearance-none font-extrabold text-xs sm:text-sm pl-3 pr-7 py-1.5 rounded-xl cursor-pointer focus:outline-none ${SEARCH_ENGINES[engine].chipBg}`}
-                >
-                  <option value="G">G · Google</option>
-                  <option value="N">N · Naver</option>
-                  <option value="Y">Y · Yahoo</option>
-                  <option value="D">D · DuckDuckGo</option>
-                </select>
-                <ChevronDown size={13} className="pointer-events-none absolute right-2.5 opacity-60" />
-              </div>
+              <select
+                value={searchEngine}
+                onChange={(e) => setSearchEngine(e.target.value as SearchEngineId)}
+                aria-label="검색엔진 선택"
+                className={`text-xs font-semibold px-2 py-1 rounded-full cursor-pointer focus:outline-none ${
+                  isDark ? 'bg-zinc-800 text-zinc-200' : 'bg-white text-zinc-700 border border-zinc-200/80'
+                }`}
+              >
+                <option value="google">Google</option>
+                <option value="naver">Naver</option>
+                <option value="youtube">YouTube</option>
+                <option value="github">GitHub</option>
+              </select>
 
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={SEARCH_ENGINES[engine].placeholder}
-                className="flex-1 bg-transparent text-sm sm:text-[15px] font-semibold focus:outline-none placeholder:text-[#8b95a1] select-text"
+                placeholder={SEARCH_ENGINES[searchEngine].placeholder}
+                className="flex-1 bg-transparent text-xs sm:text-sm focus:outline-none placeholder:text-zinc-400 min-w-0"
               />
 
               <button
                 type="submit"
-                className="bg-[#3182f6] hover:bg-[#1b64da] text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                aria-label="검색"
+                className={`p-1.5 rounded-full transition-colors cursor-pointer ${
+                  isDark ? 'hover:bg-zinc-700 text-zinc-300' : 'hover:bg-zinc-200/70 text-zinc-600'
+                }`}
               >
                 <Search size={15} />
-                <span>검색</span>
               </button>
             </form>
-          </div>
 
-          {/* 3x2 Shortcuts Grid (Toss Squircle Icon Cards) */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 flex-1">
-            {shortcuts.map((item, idx) => {
-              const isConfigured = Boolean(item.title && item.url);
-              const cardX = 16 + (idx % 3) * 17;
-              const cardY = idx < 3 ? 45 : 68;
-              return (
-                <div
-                  key={item.id}
-                  onClick={() => {
-                    playSound('blip');
-                    if (isConfigured) {
-                      window.open(item.url, '_blank', 'noopener,noreferrer');
-                    } else {
-                      setEditingShortcut(item);
-                    }
-                  }}
-                  className={`group relative p-5 flex flex-col justify-between min-h-[140px] cursor-pointer toss-card-interactive ${cardSurface}`}
-                >
-                  <div className="flex items-start justify-between">
-                    {/* Toss-style soft tinted squircle icon */}
-                    <div
-                      className={`w-12 h-12 rounded-[18px] flex items-center justify-center text-2xl transition-transform group-hover:scale-105 ${
-                        isDark ? 'bg-[#202027]' : item.badgeColor || 'bg-[#f2f4f6]'
-                      }`}
-                    >
-                      {isConfigured ? item.icon || '🔗' : <Plus size={22} className="text-[#3182f6]" />}
-                    </div>
+            {/* Divider */}
+            <div className={`hidden lg:block w-px h-9 ${isDark ? 'bg-zinc-800' : 'bg-zinc-200'}`} />
 
-                    <div className="flex items-center gap-1">
-                      {/* Call Tamagotchi to this card */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          movePetToSpot(
-                            cardX,
-                            cardY,
-                            isConfigured
-                              ? `${item.title} 카드 위로 점프했어요! 🐾`
-                              : '여기에 자주 쓰는 사이트를 등록해 보세요 💙'
-                          );
-                        }}
-                        className={`opacity-0 group-hover:opacity-100 p-1.5 rounded-xl text-xs transition-opacity hover:bg-[#e8f3ff] hover:text-[#3182f6] ${subSurface}`}
-                        title="다마고치 여기로 부르기"
-                      >
-                        <MapPin size={13} />
-                      </button>
-
-                      {/* Edit Shortcut */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          playSound('blip');
-                          setEditingShortcut(item);
-                        }}
-                        className={`opacity-0 group-hover:opacity-100 p-1.5 rounded-xl text-xs transition-opacity ${subSurface}`}
-                        title="바로가기 편집"
-                      >
-                        <Settings2 size={13} />
-                      </button>
-
-                      <ChevronRight
-                        size={16}
-                        className="text-[#b0b8c1] group-hover:text-[#3182f6] group-hover:translate-x-0.5 transition-all"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="mt-3">
-                    {isConfigured ? (
-                      <>
-                        <div className="font-extrabold text-[15px] tracking-tight line-clamp-1">
-                          {item.title}
-                        </div>
-                        <div className={`text-xs font-medium truncate mt-0.5 ${mutedText}`}>
-                          {item.subtitle || item.url.replace(/^https?:\/\//, '')}
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <div className="font-extrabold text-[15px] text-[#3182f6]">바로가기 등록</div>
-                        <div className={`text-xs font-medium mt-0.5 ${mutedText}`}>클릭해서 새 링크 연결</div>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* RIGHT SECTION (5 cols): Mission Checklist / Memo Card + Calendar & Schedule Card */}
-        <div className="lg:col-span-5 flex flex-col gap-5">
-          {/* Card 1: Toss Mission Checklist & Quick Memo */}
-          <div className={`p-6 flex flex-col h-60 ${cardSurface}`}>
-            <div className="flex items-center justify-between mb-3.5">
-              {/* Segmented Control */}
-              <div className={`flex items-center p-1 rounded-xl ${subSurface}`}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    playSound('blip');
-                    setNoteTab('todo');
-                  }}
-                  className={`px-3 py-1 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
-                    noteTab === 'todo'
-                      ? 'bg-white text-[#191f28] shadow-2xs'
-                      : `${mutedText} hover:text-[#191f28]`
-                  }`}
-                >
-                  오늘의 할 일 {todos.filter((t) => t.done).length}/{todos.length}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    playSound('blip');
-                    setNoteTab('memo');
-                  }}
-                  className={`px-3 py-1 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
-                    noteTab === 'memo'
-                      ? 'bg-white text-[#191f28] shadow-2xs'
-                      : `${mutedText} hover:text-[#191f28]`
-                  }`}
-                >
-                  메모장
-                </button>
-              </div>
-
-              <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-[#e8f3ff] text-[#3182f6]">
-                완료 시 포인트 적립
-              </span>
-            </div>
-
-            {noteTab === 'todo' ? (
-              <div className="flex-1 flex flex-col justify-between overflow-hidden">
-                <div className="space-y-1.5 overflow-y-auto pr-1 flex-1">
-                  {todos.map((todo) => (
-                    <div
-                      key={todo.id}
-                      onClick={() => handleToggleTodo(todo.id)}
-                      className={`group flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl text-xs font-semibold cursor-pointer transition-all ${subSurface} ${
-                        todo.done ? 'opacity-50' : 'hover:bg-[#e8f3ff]/60'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2.5 truncate">
-                        <div
-                          className={`w-4.5 h-4.5 rounded-full flex items-center justify-center transition-colors shrink-0 ${
-                            todo.done ? 'bg-[#3182f6] text-white' : 'border-2 border-[#b0b8c1]'
-                          }`}
-                        >
-                          {todo.done && <Check size={11} strokeWidth={3} />}
-                        </div>
-                        <span className={`truncate ${todo.done ? 'line-through' : ''}`}>{todo.text}</span>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-[10px] font-extrabold text-[#3182f6] bg-[#e8f3ff] px-2 py-0.5 rounded-full">
-                          +{todo.reward}원
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteTodo(todo.id);
-                          }}
-                          className="opacity-0 group-hover:opacity-70 hover:!opacity-100 hover:text-rose-500"
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <form onSubmit={handleAddTodo} className="mt-2.5 flex gap-2">
-                  <input
-                    type="text"
-                    value={newTodoText}
-                    onChange={(e) => setNewTodoText(e.target.value)}
-                    placeholder="새로운 할 일을 입력하세요"
-                    className={`flex-1 rounded-xl px-3.5 py-2 text-xs font-medium focus:outline-none select-text ${subSurface}`}
-                  />
-                  <button
-                    type="submit"
-                    className="bg-[#3182f6] hover:bg-[#1b64da] text-white px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer"
-                  >
-                    추가
-                  </button>
-                </form>
-              </div>
-            ) : (
-              <textarea
-                value={memo}
-                onChange={(e) => setMemo(e.target.value)}
-                placeholder="자유롭게 메모를 남겨보세요 (자동 저장)..."
-                className={`w-full flex-1 resize-none rounded-2xl p-3.5 text-xs font-medium leading-relaxed focus:outline-none select-text ${subSurface}`}
-              />
-            )}
-          </div>
-
-          {/* Card 2: Toss Calendar & Schedule Widget */}
-          <div className={`p-6 flex flex-col flex-1 ${cardSurface}`}>
-            <div className="flex items-center justify-between mb-3.5">
-              <div>
-                <h3 className="font-extrabold text-[15px] tracking-tight">캘린더 · 일정</h3>
-                <p className={`text-xs font-medium ${mutedText}`}>
-                  이번 달 {attendedDates.length}일 출석 완료
-                </p>
-              </div>
-              <span className="text-xs font-extrabold text-[#3182f6] bg-[#e8f3ff] px-3 py-1 rounded-full">
-                2026년 11월
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-stretch flex-1">
-              {/* Calendar Days (7 cols) */}
-              <div className="sm:col-span-7 flex flex-col justify-between">
-                <div>
-                  <div className={`grid grid-cols-7 gap-1 text-center text-[10px] font-bold mb-1.5 ${mutedText}`}>
-                    <span className="text-rose-500">일</span>
-                    <span>월</span>
-                    <span>화</span>
-                    <span>수</span>
-                    <span>목</span>
-                    <span>금</span>
-                    <span className="text-[#3182f6]">토</span>
-                  </div>
-                  <div className="grid grid-cols-7 gap-1">
-                    {calendarDays.map(({ dayNum, dateStr }) => {
-                      const isAttended = attendedDates.includes(dateStr);
-                      const isSelected = selectedDate === dateStr;
-                      const hasEvents = (schedules[dateStr] || []).length > 0;
-                      return (
-                        <button
-                          key={dateStr}
-                          onClick={() => {
-                            playSound('blip');
-                            setSelectedDate(dateStr);
-                          }}
-                          className={`h-7 rounded-xl text-[11px] font-bold flex flex-col items-center justify-center relative transition-all cursor-pointer ${
-                            isSelected
-                              ? 'bg-[#3182f6] text-white shadow-xs'
-                              : isAttended
-                              ? 'bg-[#e8f3ff] text-[#3182f6]'
-                              : 'hover:bg-black/5'
-                          }`}
-                        >
-                          <span>{dayNum}</span>
-                          <div className="flex gap-0.5 absolute bottom-0.5">
-                            {isAttended && (
-                              <span
-                                className={`w-1 h-1 rounded-full ${isSelected ? 'bg-white' : 'bg-[#3182f6]'}`}
-                              />
-                            )}
-                            {hasEvents && (
-                              <span
-                                className={`w-1 h-1 rounded-full ${isSelected ? 'bg-amber-300' : 'bg-amber-500'}`}
-                              />
-                            )}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Selected Date Schedules (5 cols) */}
-              <div className={`sm:col-span-5 rounded-2xl p-3.5 flex flex-col justify-between ${subSurface}`}>
-                <div>
-                  <div className="flex items-center justify-between text-xs font-extrabold mb-2">
-                    <span>{selectedDate.slice(5)} 일정</span>
-                    <span className="text-[11px] text-[#3182f6]">
-                      {(schedules[selectedDate] || []).length}개
-                    </span>
-                  </div>
-
-                  <div className="space-y-1.5 overflow-y-auto max-h-24 pr-0.5">
-                    {(schedules[selectedDate] || []).length === 0 ? (
-                      <div className={`text-[11px] py-5 text-center ${mutedText}`}>일정이 없어요</div>
-                    ) : (
-                      (schedules[selectedDate] || []).map((ev, idx) => (
-                        <div
-                          key={idx}
-                          className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold flex items-center justify-between gap-1 ${
-                            isDark ? 'bg-[#17171c]' : 'bg-white shadow-2xs'
-                          }`}
-                        >
-                          <span className="truncate">{ev}</span>
-                          <button
-                            onClick={() => handleRemoveSchedule(selectedDate, idx)}
-                            className="opacity-40 hover:opacity-100 hover:text-rose-500 cursor-pointer"
-                          >
-                            <Trash2 size={11} />
-                          </button>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                <form onSubmit={handleAddSchedule} className="mt-2 flex gap-1">
-                  <input
-                    type="text"
-                    value={newScheduleText}
-                    onChange={(e) => setNewScheduleText(e.target.value)}
-                    placeholder="일정 추가"
-                    className={`w-full rounded-xl px-2.5 py-1.5 text-[11px] font-medium focus:outline-none select-text ${
-                      isDark ? 'bg-[#17171c] text-white' : 'bg-white text-[#191f28]'
+            {/* Chrome-Style Shortcuts Horizontal Grid (Full CRUD) */}
+            <div className="flex-1 flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0">
+              {shortcuts.map((sc) => {
+                const favicon = getFaviconUrl(sc.url);
+                const showImg = Boolean(favicon && !failedFavicons[sc.id]);
+                return (
+                  <div
+                    key={sc.id}
+                    className={`group relative flex flex-col items-center justify-center w-[76px] shrink-0 py-2 px-1 rounded-xl transition-colors cursor-pointer ${
+                      isDark ? 'hover:bg-zinc-800/70' : 'hover:bg-zinc-100/90'
                     }`}
-                  />
-                  <button
-                    type="submit"
-                    className="bg-[#3182f6] hover:bg-[#1b64da] text-white px-2.5 py-1.5 rounded-xl text-xs font-bold shrink-0 cursor-pointer"
+                    onClick={() => window.open(sc.url, '_blank', 'noopener,noreferrer')}
                   >
-                    +
-                  </button>
-                </form>
-              </div>
-            </div>
-          </div>
-        </div>
-      </main>
-
-      {/* =====================================================================
-          BOTTOM TAMAGOTCHI DOCK (Toss Clean Floating Bar)
-          Left: Tamagotchi Room & Live Gauges | Right: 4 Action Buttons
-         ===================================================================== */}
-      <footer className="max-w-7xl w-full mx-auto pt-3 relative z-20">
-        <div
-          className={`p-4 sm:px-6 sm:py-4 flex flex-col md:flex-row items-center justify-between gap-4 ${cardSurface}`}
-        >
-          {/* Bottom-Left: Tamagotchi Home Room + Live Gauges */}
-          <div className="flex flex-col sm:flex-row items-center gap-4 w-full md:w-auto">
-            {/* Soft Toss-Tinted Pet Room Box */}
-            <div
-              onClick={() => {
-                playSound('blip');
-                if (isRoaming) {
-                  const spot = ROAM_LANDMARKS[Math.floor(Math.random() * ROAM_LANDMARKS.length)];
-                  movePetToSpot(spot.x, spot.y, spot.msg);
-                } else {
-                  setIsRoaming(true);
-                  setRoamBubble('다시 페이지 산책을 시작해요! 🐾');
-                }
-              }}
-              title={isRoaming ? '클릭하여 다른 위치로 산책 보내기' : '클릭하여 페이지 자유 산책 시작'}
-              className={`w-44 h-24 ${currentWallpaper.bg} border-2 ${currentWallpaper.border} rounded-[22px] relative flex items-center justify-center overflow-hidden cursor-pointer shrink-0 group transition-transform hover:scale-[1.02]`}
-            >
-              {/* Equipped Room Furniture */}
-              {ROOM_SHOP_ITEMS.filter((item) => equippedItems.includes(item.id)).map((item) => (
-                <div
-                  key={item.id}
-                  className={`absolute ${item.position} text-sm select-none pointer-events-none`}
-                >
-                  {item.emoji}
-                </div>
-              ))}
-
-              {/* Show Pet inside room if docked, or Roam Status if roaming */}
-              {!isRoaming ? (
-                <motion.div
-                  animate={pet.state === 'sleeping' ? { y: [0, 2, 0] } : { y: [0, -4, 0] }}
-                  transition={{ repeat: Infinity, duration: 1.8 }}
-                  className="relative z-10"
-                >
-                  <PixelArt spriteKey={getSpriteKey()} isBlinking={pet.state !== 'sleeping'} scale={0.95} />
-                </motion.div>
-              ) : (
-                <div className="flex flex-col items-center justify-center text-[#191f28] px-2 text-center z-10">
-                  <div className="w-7 h-7 rounded-full bg-white/80 flex items-center justify-center mb-1 shadow-2xs">
-                    <Compass size={15} className="animate-spin text-[#3182f6]" style={{ animationDuration: '5s' }} />
-                  </div>
-                  <span className="font-extrabold text-[11px] leading-tight text-[#3182f6]">화면 산책 중</span>
-                  <span className="text-[9px] text-[#4e5968] mt-0.5">클릭하면 다른 카드로 이동</span>
-                </div>
-              )}
-
-              {/* Stage Badge */}
-              <div className="absolute top-1.5 left-2 font-extrabold text-[9px] bg-[#191f28]/80 text-white px-2 py-0.5 rounded-full">
-                {pet.stage.toUpperCase()}
-              </div>
-            </div>
-
-            {/* Pet Info, Roam Controls & 3 Stat Gauges */}
-            <div className="flex flex-col gap-2.5 w-full sm:w-auto min-w-[280px] lg:min-w-[420px]">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="font-extrabold text-[16px] tracking-tight">{pet.name}</span>
-                  <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#e8f3ff] text-[#3182f6]">
-                    LV.{pet.stage.toUpperCase()} · EXP {pet.exp}/{nextExpThreshold}
-                  </span>
-                </div>
-
-                {/* Quick Roam Action Pills */}
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const spot = ROAM_LANDMARKS[Math.floor(Math.random() * ROAM_LANDMARKS.length)];
-                      movePetToSpot(spot.x, spot.y, `${spot.name}(으)로 이동했어요! 🐾`);
-                    }}
-                    className={`text-xs font-bold px-3 py-1.5 rounded-xl flex items-center gap-1 cursor-pointer transition-colors ${subSurface} hover:bg-[#e8f3ff] hover:text-[#3182f6]`}
-                  >
-                    <Compass size={12} className="text-[#3182f6]" />
-                    <span>산책 위치 바꾸기</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playSound('blip');
-                      setIsRoaming(!isRoaming);
-                    }}
-                    className={`text-xs font-bold px-3 py-1.5 rounded-xl cursor-pointer transition-colors ${subSurface}`}
-                  >
-                    {isRoaming ? '🏠 방으로 부르기' : '🐾 다시 산책하기'}
-                  </button>
-                </div>
-              </div>
-
-              {/* 3 Stat Gauges */}
-              <div className="grid grid-cols-3 gap-4 text-xs">
-                <TossGauge label="포만감" value={pet.fullness} color="bg-[#3182f6]" />
-                <TossGauge label="행복도" value={pet.happiness} color="bg-[#00c73c]" />
-                <TossGauge label="에너지" value={pet.energy} color="bg-[#f59e0b]" />
-              </div>
-            </div>
-          </div>
-
-          {/* Bottom-Right: 4 Action Buttons (FEED, PLAY, CLEAN, SLEEP) in Toss Soft Squircle Style */}
-          <div className={`flex items-center gap-2.5 sm:gap-3.5 p-2.5 rounded-[24px] ${subSurface}`}>
-            <TossActionBtn
-              onClick={feedPet}
-              icon={<Utensils size={18} className="text-[#3182f6]" />}
-              label="FEED"
-              kor="간식주기"
-              isDark={isDark}
-            />
-            <TossActionBtn
-              onClick={playWithPet}
-              icon={<Gamepad2 size={18} className="text-[#00c73c]" />}
-              label="PLAY"
-              kor="놀아주기"
-              isDark={isDark}
-            />
-            <TossActionBtn
-              onClick={cleanPet}
-              icon={<Sparkles size={18} className="text-[#f59e0b]" />}
-              label="CLEAN"
-              kor="청소하기"
-              badge={pet.poops > 0 ? pet.poops : undefined}
-              isDark={isDark}
-            />
-            <TossActionBtn
-              onClick={toggleSleep}
-              icon={
-                pet.state === 'sleeping' ? (
-                  <Sun size={18} className="text-[#f59e0b]" />
-                ) : (
-                  <Moon size={18} className="text-[#7c3aed]" />
-                )
-              }
-              label={pet.state === 'sleeping' ? 'WAKE' : 'SLEEP'}
-              kor={pet.state === 'sleeping' ? '깨우기' : '재우기'}
-              isDark={isDark}
-            />
-          </div>
-        </div>
-      </footer>
-
-      {/* MODAL 1: Shortcut Registration / Edit */}
-      <AnimatePresence>
-        {editingShortcut && (
-          <div className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white text-[#191f28] rounded-[28px] p-6 max-w-sm w-full shadow-2xl"
-            >
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="font-extrabold text-lg">바로가기 설정</h3>
-                <button
-                  onClick={() => setEditingShortcut(null)}
-                  className="p-1.5 rounded-full text-[#8b95a1] hover:bg-[#f2f4f6]"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  playSound('happy');
-                  let formattedUrl = editingShortcut.url.trim();
-                  if (formattedUrl && !/^https?:\/\//i.test(formattedUrl)) {
-                    formattedUrl = 'https://' + formattedUrl;
-                  }
-                  setShortcuts((prev) =>
-                    prev.map((s) => (s.id === editingShortcut.id ? { ...editingShortcut, url: formattedUrl } : s))
-                  );
-                  setEditingShortcut(null);
-                }}
-                className="space-y-3.5"
-              >
-                <div>
-                  <label className="block text-xs font-bold text-[#4e5968] mb-1">아이콘 (이모지)</label>
-                  <input
-                    type="text"
-                    value={editingShortcut.icon}
-                    onChange={(e) => setEditingShortcut({ ...editingShortcut, icon: e.target.value })}
-                    placeholder="예: 🎓, 🐙, ▶️"
-                    className="w-full bg-[#f2f4f6] rounded-2xl px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#3182f6]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-[#4e5968] mb-1">사이트 이름</label>
-                  <input
-                    type="text"
-                    required
-                    value={editingShortcut.title}
-                    onChange={(e) => setEditingShortcut({ ...editingShortcut, title: e.target.value })}
-                    placeholder="예: GitHub, 학사 포털, Notion"
-                    className="w-full bg-[#f2f4f6] rounded-2xl px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#3182f6]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-[#4e5968] mb-1">설명 (선택)</label>
-                  <input
-                    type="text"
-                    value={editingShortcut.subtitle}
-                    onChange={(e) => setEditingShortcut({ ...editingShortcut, subtitle: e.target.value })}
-                    placeholder="예: 오픈소스 저장소"
-                    className="w-full bg-[#f2f4f6] rounded-2xl px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#3182f6]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-[#4e5968] mb-1">이동할 URL</label>
-                  <input
-                    type="text"
-                    required
-                    value={editingShortcut.url}
-                    onChange={(e) => setEditingShortcut({ ...editingShortcut, url: e.target.value })}
-                    placeholder="https://..."
-                    className="w-full bg-[#f2f4f6] rounded-2xl px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#3182f6]"
-                  />
-                </div>
-                <div className="flex gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playSound('blip');
-                      setShortcuts((prev) =>
-                        prev.map((s) =>
-                          s.id === editingShortcut.id
-                            ? {
-                                id: s.id,
-                                title: '',
-                                subtitle: '자주 쓰는 링크 연결',
-                                url: '',
-                                icon: '➕',
-                                badgeColor: 'bg-[#f2f4f6]',
-                              }
-                            : s
-                        )
-                      );
-                      setEditingShortcut(null);
-                    }}
-                    className="px-4 py-3 rounded-2xl bg-[#f2f4f6] hover:bg-rose-50 text-rose-600 text-xs font-bold cursor-pointer"
-                  >
-                    초기화
-                  </button>
-                  <button
-                    type="submit"
-                    className="flex-1 py-3 rounded-2xl bg-[#3182f6] hover:bg-[#1b64da] text-white text-sm font-bold cursor-pointer"
-                  >
-                    저장하기
-                  </button>
-                </div>
-              </form>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* MODAL 2: Minigame Center */}
-      <AnimatePresence>
-        {activeModal === 'minigame' && (
-          <div className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white text-[#191f28] rounded-[28px] p-6 max-w-lg w-full shadow-2xl"
-            >
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <h3 className="font-extrabold text-lg">미니게임하고 포인트 받기</h3>
-                  <p className="text-xs text-[#8b95a1] mt-0.5">모은 포인트로 다마고치 방을 꾸밀 수 있어요</p>
-                </div>
-                <button
-                  onClick={() => setActiveModal(null)}
-                  className="p-1.5 rounded-full text-[#8b95a1] hover:bg-[#f2f4f6]"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              <div className="space-y-4">
-                {/* Game 1: RPS */}
-                <div className="bg-[#f2f4f6] rounded-2xl p-4">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-extrabold text-sm">✊✌️🖐️ 가위바위보 대결</span>
-                    <span className="text-[11px] font-bold text-[#3182f6] bg-[#e8f3ff] px-2.5 py-0.5 rounded-full">
-                      승리 시 +30원 · +20 EXP
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#4e5968] mb-3">다마고치를 이기면 즉시 포인트가 적립돼요</p>
-                  <div className="grid grid-cols-3 gap-2.5">
-                    {(['가위', '바위', '보'] as const).map((g) => (
-                      <button
-                        key={g}
-                        onClick={() => playRPS(g)}
-                        className="bg-white hover:bg-[#e8f3ff] py-3 rounded-2xl font-extrabold text-sm shadow-2xs transition-all active:scale-95 cursor-pointer"
-                      >
-                        {g === '가위' ? '✌️ 가위' : g === '바위' ? '✊ 바위' : '🖐️ 보'}
-                      </button>
-                    ))}
-                  </div>
-                  {rpsResult && (
-                    <div className="mt-3 text-center text-xs font-bold text-[#3182f6] bg-white py-2.5 rounded-xl">
-                      {rpsResult}
-                    </div>
-                  )}
-                </div>
-
-                {/* Game 2: Star Catch */}
-                <div className="bg-[#f2f4f6] rounded-2xl p-4">
-                  <div className="flex items-center justify-between mb-2">
-                    <div>
-                      <div className="font-extrabold text-sm">⭐ 별똥별 터치하기</div>
-                      <p className="text-xs text-[#4e5968]">별을 터치할 때마다 +5원 & +5 EXP 즉시 적립</p>
-                    </div>
+                    {/* Hover 3-dot Edit/Delete trigger (Just like Google Chrome New Tab) */}
                     <button
-                      onClick={() => {
-                        setIsStarPlaying(!isStarPlaying);
-                        setStarScore(0);
+                      type="button"
+                      title="바로가기 수정 또는 삭제"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditingShortcut(sc);
+                        setShortcutModalOpen(true);
                       }}
-                      className="bg-[#3182f6] hover:bg-[#1b64da] text-white text-xs font-bold px-3.5 py-2 rounded-xl cursor-pointer"
+                      className={`absolute top-1 right-1 opacity-0 group-hover:opacity-100 p-1 rounded-full transition-opacity cursor-pointer ${
+                        isDark ? 'hover:bg-zinc-700 text-zinc-300' : 'hover:bg-zinc-200 text-zinc-600'
+                      }`}
                     >
-                      {isStarPlaying ? '그만하기' : '시작하기'}
+                      <MoreVertical size={12} />
                     </button>
-                  </div>
 
-                  {isStarPlaying && (
-                    <div className="relative h-36 bg-[#191f28] rounded-2xl overflow-hidden mt-2">
-                      <div className="absolute top-2.5 left-3 text-white text-xs font-bold">
-                        잡은 별 <strong className="text-[#3182f6]">{starScore}개</strong> (+{starScore * 5}원)
-                      </div>
-                      <button
-                        onClick={catchStar}
-                        style={{ left: `${starTarget.x}%`, top: `${starTarget.y}%` }}
-                        className="absolute -translate-x-1/2 -translate-y-1/2 text-2xl hover:scale-125 transition-transform cursor-pointer"
-                      >
-                        🌟
-                      </button>
+                    <div
+                      className={`w-10 h-10 rounded-full flex items-center justify-center mb-1.5 border ${
+                        isDark ? 'bg-[#1e2129] border-zinc-700/80' : 'bg-[#f1f3f4] border-zinc-200/70'
+                      }`}
+                    >
+                      {showImg ? (
+                        <img
+                          src={favicon!}
+                          alt={sc.title}
+                          onError={() => setFailedFavicons((prev) => ({ ...prev, [sc.id]: true }))}
+                          className="w-5 h-5 object-contain rounded-xs"
+                        />
+                      ) : (
+                        <Globe size={16} className={muted} />
+                      )}
                     </div>
-                  )}
+                    <span className="text-[11px] font-medium truncate w-full text-center px-1">
+                      {sc.title}
+                    </span>
+                  </div>
+                );
+              })}
+
+              {/* Add New Shortcut Tile */}
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingShortcut(null);
+                  setShortcutModalOpen(true);
+                }}
+                className={`flex flex-col items-center justify-center w-[76px] shrink-0 py-2 px-1 rounded-xl transition-colors cursor-pointer ${
+                  isDark ? 'hover:bg-zinc-800/70' : 'hover:bg-zinc-100/90'
+                }`}
+              >
+                <div
+                  className={`w-10 h-10 rounded-full flex items-center justify-center mb-1.5 border border-dashed ${
+                    isDark ? 'border-zinc-700 text-zinc-400' : 'border-zinc-300 text-zinc-500'
+                  }`}
+                >
+                  <Plus size={17} />
                 </div>
-              </div>
-            </motion.div>
+                <span className={`text-[11px] font-medium ${muted}`}>바로가기 추가</span>
+              </button>
+            </div>
           </div>
-        )}
-      </AnimatePresence>
+        </section>
 
-      {/* MODAL 3: Room Customization & Theme Studio */}
-      <AnimatePresence>
-        {activeModal === 'room' && (
-          <div className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white text-[#191f28] rounded-[28px] p-6 max-w-lg w-full shadow-2xl max-h-[90vh] overflow-y-auto"
-            >
-              <div className="flex items-center justify-between mb-5">
-                <div>
-                  <h3 className="font-extrabold text-lg">방 꾸미기 · 화면 모드</h3>
-                  <p className="text-xs text-[#8b95a1] mt-0.5">보유 포인트로 다마고치 방을 꾸며보세요</p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="bg-[#e8f3ff] text-[#3182f6] text-xs font-extrabold px-3 py-1 rounded-full">
-                    {coins.toLocaleString()}원
-                  </span>
+        {/* SECTION 2: EXPANDED SCHEDULE CRUD WORKSPACE + SIDEBAR (AGENDA & AFFINITY TAMAGOTCHI) */}
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* MAIN CALENDAR & CRUD TABLE (8.5 / 12 -> 8 cols on lg, 9 cols on xl) */}
+          <div className={`lg:col-span-8 xl:col-span-9 rounded-2xl border overflow-hidden ${cardBg}`}>
+            {/* Calendar Toolbar */}
+            <div className={`px-5 py-4 border-b flex flex-wrap items-center justify-between gap-3 ${borderCol}`}>
+              <div className="flex items-center gap-3">
+                <div className="flex items-center gap-1">
                   <button
-                    onClick={() => setActiveModal(null)}
-                    className="p-1.5 rounded-full text-[#8b95a1] hover:bg-[#f2f4f6]"
-                  >
-                    <X size={18} />
-                  </button>
-                </div>
-              </div>
-
-              {/* Light / Dark Mode Switch */}
-              <div className="mb-5">
-                <div className="text-xs font-extrabold text-[#4e5968] mb-2">화면 테마 모드</div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    onClick={() => {
-                      playSound('blip');
-                      setIsDark(false);
-                    }}
-                    className={`p-3.5 rounded-2xl border-2 text-left cursor-pointer transition-all ${
-                      !isDark ? 'border-[#3182f6] bg-[#e8f3ff]/40' : 'border-[#e5e8eb]'
+                    type="button"
+                    onClick={goPrevMonth}
+                    aria-label="이전 달"
+                    className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                      isDark ? 'border-zinc-800 hover:bg-zinc-800' : 'border-zinc-200 hover:bg-zinc-50'
                     }`}
                   >
-                    <div className="font-extrabold text-xs">토스 라이트 모드</div>
-                    <div className="text-[11px] text-[#8b95a1] mt-0.5">깔끔한 #F2F4F6 & 화이트 카드</div>
+                    <ChevronLeft size={16} />
                   </button>
                   <button
-                    onClick={() => {
-                      playSound('blip');
-                      setIsDark(true);
-                    }}
-                    className={`p-3.5 rounded-2xl border-2 text-left cursor-pointer transition-all ${
-                      isDark ? 'border-[#3182f6] bg-[#e8f3ff]/40' : 'border-[#e5e8eb]'
+                    type="button"
+                    onClick={goToday}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                      isDark ? 'border-zinc-800 hover:bg-zinc-800' : 'border-zinc-200 hover:bg-zinc-50'
                     }`}
                   >
-                    <div className="font-extrabold text-xs">토스 다크 모드</div>
-                    <div className="text-[11px] text-[#8b95a1] mt-0.5">눈이 편안한 딥 다크 테마</div>
+                    오늘
+                  </button>
+                  <button
+                    type="button"
+                    onClick={goNextMonth}
+                    aria-label="다음 달"
+                    className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                      isDark ? 'border-zinc-800 hover:bg-zinc-800' : 'border-zinc-200 hover:bg-zinc-50'
+                    }`}
+                  >
+                    <ChevronRight size={16} />
                   </button>
                 </div>
+
+                <h2 className="text-lg font-semibold tracking-tight tabular-nums">
+                  {viewYear}년 {viewMonth + 1}월
+                </h2>
+
+                <span className={`hidden sm:inline text-xs tabular-nums ${muted}`}>
+                  총 {filteredEvents.length}개 일정
+                </span>
               </div>
 
-              {/* Furniture Items */}
-              <div className="mb-5">
-                <div className="text-xs font-extrabold text-[#4e5968] mb-2">인테리어 소품 상점</div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                  {ROOM_SHOP_ITEMS.map((item) => {
-                    const isOwned = ownedItems.includes(item.id);
-                    const isEquipped = equippedItems.includes(item.id);
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Event Search */}
+                <div
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs ${
+                    isDark ? 'bg-[#1e2129] border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+                  }`}
+                >
+                  <Search size={13} className={muted} />
+                  <input
+                    type="text"
+                    value={eventSearch}
+                    onChange={(e) => setEventSearch(e.target.value)}
+                    placeholder="일정 검색"
+                    className="bg-transparent w-28 sm:w-36 focus:outline-none text-xs"
+                  />
+                </div>
+
+                {/* Source Filter */}
+                <div
+                  className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs ${
+                    isDark ? 'bg-[#1e2129] border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+                  }`}
+                >
+                  <Filter size={12} className={muted} />
+                  <select
+                    value={sourceFilter}
+                    onChange={(e) => setSourceFilter(e.target.value as 'all' | 'local' | 'google')}
+                    aria-label="일정 출처 필터"
+                    className="bg-transparent text-xs font-medium focus:outline-none cursor-pointer"
+                  >
+                    <option value="all">전체</option>
+                    <option value="local">로컬 일정</option>
+                    <option value="google">Google 캘린더</option>
+                  </select>
+                </div>
+
+                {/* Month Grid vs CRUD List Switch */}
+                <div className={`flex items-center p-0.5 rounded-lg border ${borderCol} ${subBg}`}>
+                  <button
+                    type="button"
+                    onClick={() => setCalendarView('month')}
+                    className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      calendarView === 'month'
+                        ? isDark
+                          ? 'bg-[#16191f] text-white shadow-2xs'
+                          : 'bg-white text-zinc-900 shadow-2xs'
+                        : muted
+                    }`}
+                  >
+                    <CalendarIcon size={13} />
+                    <span>월간</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCalendarView('list')}
+                    className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      calendarView === 'list'
+                        ? isDark
+                          ? 'bg-[#16191f] text-white shadow-2xs'
+                          : 'bg-white text-zinc-900 shadow-2xs'
+                        : muted
+                    }`}
+                  >
+                    <List size={13} />
+                    <span>목록</span>
+                  </button>
+                </div>
+
+                {/* Create Event Primary CTA */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingEvent(null);
+                    setEventModalOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#1a73e8] hover:bg-[#1557b0] text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Plus size={14} />
+                  <span>새 일정</span>
+                </button>
+              </div>
+            </div>
+
+            {/* VIEW A: EXPANDED MONTHLY CALENDAR GRID */}
+            {calendarView === 'month' ? (
+              <div>
+                {/* Weekday Header */}
+                <div className={`grid grid-cols-7 border-b text-center text-[11px] font-semibold py-2 ${borderCol} ${muted}`}>
+                  <div className="text-rose-500">일</div>
+                  <div>월</div>
+                  <div>화</div>
+                  <div>수</div>
+                  <div>목</div>
+                  <div>금</div>
+                  <div className="text-[#1a73e8]">토</div>
+                </div>
+
+                {/* Calendar Day Cells */}
+                <div className="grid grid-cols-7">
+                  {calendarCells.map((cell, idx) => {
+                    const dayEvents = eventsByDate[cell.dateKey] || [];
+                    const isToday = cell.dateKey === TODAY_KEY;
+                    const isSelected = cell.dateKey === selectedDate;
+                    const isSun = idx % 7 === 0;
+                    const isSat = idx % 7 === 6;
+
                     return (
-                      <button
-                        key={item.id}
-                        onClick={() => handleItemAction(item)}
-                        className={`p-3.5 rounded-2xl border-2 text-left transition-all flex flex-col justify-between cursor-pointer ${
-                          isEquipped
-                            ? 'border-[#3182f6] bg-[#e8f3ff]/40'
-                            : isOwned
-                            ? 'border-transparent bg-[#f2f4f6]'
-                            : 'border-[#e5e8eb] hover:border-[#3182f6]'
+                      <div
+                        key={cell.dateKey}
+                        onClick={() => setSelectedDate(cell.dateKey)}
+                        onDoubleClick={() => {
+                          setSelectedDate(cell.dateKey);
+                          setEditingEvent(null);
+                          setEventModalOpen(true);
+                        }}
+                        className={`group min-h-[112px] sm:min-h-[124px] p-1.5 sm:p-2 border-b border-r transition-colors cursor-pointer flex flex-col ${borderCol} ${
+                          idx % 7 === 6 ? 'border-r-0' : ''
+                        } ${
+                          isSelected
+                            ? isDark
+                              ? 'bg-[#1a73e8]/10'
+                              : 'bg-blue-50/45'
+                            : cell.isCurrentMonth
+                            ? isDark
+                              ? 'hover:bg-zinc-800/30'
+                              : 'hover:bg-zinc-50/80'
+                            : isDark
+                            ? 'bg-[#12141a]/60 opacity-45'
+                            : 'bg-zinc-50/60 opacity-50'
                         }`}
                       >
-                        <div className="flex items-center justify-between">
-                          <span className="text-2xl">{item.emoji}</span>
+                        <div className="flex items-center justify-between mb-1">
                           <span
-                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
-                              isEquipped
-                                ? 'bg-[#3182f6] text-white'
-                                : isOwned
-                                ? 'bg-white text-[#4e5968]'
-                                : 'bg-[#e8f3ff] text-[#3182f6]'
+                            className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-semibold tabular-nums ${
+                              isToday
+                                ? 'bg-[#1a73e8] text-white'
+                                : isSun
+                                ? 'text-rose-500'
+                                : isSat
+                                ? 'text-[#1a73e8]'
+                                : ''
                             }`}
                           >
-                            {isEquipped ? '배치중' : isOwned ? '보유중' : `${item.price}원`}
+                            {cell.day}
                           </span>
+
+                          {/* Quick + button on hover */}
+                          <button
+                            type="button"
+                            title="이 날짜에 일정 추가"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedDate(cell.dateKey);
+                              setEditingEvent(null);
+                              setEventModalOpen(true);
+                            }}
+                            className={`opacity-0 group-hover:opacity-100 p-0.5 rounded transition-opacity cursor-pointer ${
+                              isDark ? 'hover:bg-zinc-700 text-zinc-400' : 'hover:bg-zinc-200 text-zinc-500'
+                            }`}
+                          >
+                            <Plus size={12} />
+                          </button>
                         </div>
-                        <div className="font-bold text-xs mt-2">{item.name}</div>
-                      </button>
+
+                        {/* Events inside cell */}
+                        <div className="space-y-1 flex-1 overflow-hidden">
+                          {dayEvents.slice(0, 3).map((ev) => {
+                            const palette = EVENT_COLORS.find((c) => c.id === ev.color) || EVENT_COLORS[0];
+                            return (
+                              <div
+                                key={ev.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedDate(cell.dateKey);
+                                  setEditingEvent(ev);
+                                  setEventModalOpen(true);
+                                }}
+                                title={`${ev.title}${ev.allDay ? ' (종일)' : ` (${ev.startTime})`}`}
+                                className={`px-1.5 py-0.5 rounded border text-[11px] font-medium truncate flex items-center gap-1 transition-opacity hover:opacity-85 ${
+                                  isDark ? palette.pillDark : palette.pill
+                                } ${ev.completed ? 'line-through opacity-55' : ''}`}
+                              >
+                                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${palette.dot}`} />
+                                {!ev.allDay && (
+                                  <span className="text-[10px] opacity-75 tabular-nums hidden xl:inline">
+                                    {ev.startTime}
+                                  </span>
+                                )}
+                                <span className="truncate">{ev.title}</span>
+                              </div>
+                            );
+                          })}
+                          {dayEvents.length > 3 && (
+                            <div className={`text-[10px] font-medium pl-1 ${muted}`}>
+                              +{dayEvents.length - 3}개 더보기
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
               </div>
-
-              {/* Room Wallpaper */}
-              <div>
-                <div className="text-xs font-extrabold text-[#4e5968] mb-2">다마고치 방 배경색</div>
-                <div className="grid grid-cols-2 gap-2">
-                  {ROOM_WALLPAPERS.map((w) => (
-                    <button
-                      key={w.id}
-                      onClick={() => {
-                        playSound('blip');
-                        setRoomWall(w.id);
-                      }}
-                      className={`p-3 rounded-2xl border-2 text-xs font-bold flex items-center gap-2.5 cursor-pointer ${
-                        roomWall === w.id ? 'border-[#3182f6] bg-[#e8f3ff]/30' : 'border-[#e5e8eb]'
-                      }`}
-                    >
-                      <span className={`w-5 h-5 rounded-full ${w.bg} border ${w.border}`} />
-                      <span>{w.name}</span>
-                    </button>
-                  ))}
-                </div>
+            ) : (
+              /* VIEW B: FULL CRUD LIST / TABLE VIEW */
+              <div className="overflow-x-auto">
+                {filteredEvents.length === 0 ? (
+                  <div className={`py-20 text-center text-sm ${muted}`}>
+                    표시할 일정이 없습니다. 우측 상단의 '새 일정' 버튼으로 일정을 추가해 보세요.
+                  </div>
+                ) : (
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className={`border-b text-[11px] font-semibold ${borderCol} ${muted}`}>
+                        <th className="py-3 px-4 w-10">상태</th>
+                        <th className="py-3 px-4">날짜 및 시간</th>
+                        <th className="py-3 px-4">일정 제목</th>
+                        <th className="py-3 px-4 hidden md:table-cell">장소</th>
+                        <th className="py-3 px-4">출처</th>
+                        <th className="py-3 px-4 text-right">관리</th>
+                      </tr>
+                    </thead>
+                    <tbody className={`divide-y text-xs ${isDark ? 'divide-zinc-800' : 'divide-zinc-100'}`}>
+                      {filteredEvents.map((ev) => {
+                        const palette = EVENT_COLORS.find((c) => c.id === ev.color) || EVENT_COLORS[0];
+                        return (
+                          <tr
+                            key={ev.id}
+                            className={`transition-colors ${
+                              isDark ? 'hover:bg-zinc-800/40' : 'hover:bg-zinc-50/80'
+                            }`}
+                          >
+                            <td className="py-3 px-4">
+                              {ev.source === 'local' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleEventCompleted(ev)}
+                                  className={`w-4.5 h-4.5 rounded border flex items-center justify-center cursor-pointer transition-colors ${
+                                    ev.completed
+                                      ? 'bg-[#1a73e8] border-[#1a73e8] text-white'
+                                      : isDark
+                                      ? 'border-zinc-600'
+                                      : 'border-zinc-300'
+                                  }`}
+                                >
+                                  {ev.completed && <Check size={11} strokeWidth={3} />}
+                                </button>
+                              ) : (
+                                <span className={`w-2.5 h-2.5 rounded-full inline-block ${palette.dot}`} />
+                              )}
+                            </td>
+                            <td className="py-3 px-4 tabular-nums whitespace-nowrap">
+                              <div className="font-medium">{ev.date}</div>
+                              <div className={`text-[11px] ${muted}`}>
+                                {ev.allDay ? '종일' : `${ev.startTime} - ${ev.endTime}`}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className={`font-semibold ${ev.completed ? 'line-through opacity-50' : ''}`}>
+                                {ev.title}
+                              </div>
+                              {ev.description && (
+                                <div className={`text-[11px] truncate max-w-xs mt-0.5 ${muted}`}>
+                                  {ev.description}
+                                </div>
+                              )}
+                            </td>
+                            <td className={`py-3 px-4 hidden md:table-cell ${muted}`}>
+                              {ev.location || '-'}
+                            </td>
+                            <td className="py-3 px-4">
+                              <span
+                                className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${
+                                  ev.source === 'google'
+                                    ? 'bg-blue-500/10 text-[#1a73e8]'
+                                    : isDark
+                                    ? 'bg-zinc-800 text-zinc-300'
+                                    : 'bg-zinc-100 text-zinc-600'
+                                }`}
+                              >
+                                {ev.source === 'google' ? 'Google' : '로컬'}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingEvent(ev);
+                                    setEventModalOpen(true);
+                                  }}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                                    isDark
+                                      ? 'border-zinc-700 hover:bg-zinc-800 text-zinc-200'
+                                      : 'border-zinc-200 hover:bg-zinc-100 text-zinc-700'
+                                  }`}
+                                >
+                                  <Pencil size={11} />
+                                  <span>수정</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteEvent(ev)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium text-rose-600 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                                >
+                                  <Trash2 size={11} />
+                                  <span>삭제</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
               </div>
-            </motion.div>
+            )}
           </div>
-        )}
-      </AnimatePresence>
 
-      {/* MODAL 4: Character Evolution Guide */}
-      <AnimatePresence>
-        {activeModal === 'evolution' && (
-          <div className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white text-[#191f28] rounded-[28px] p-6 max-w-lg w-full shadow-2xl"
-            >
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <h3 className="font-extrabold text-lg">5단계 캐릭터 진화 도감</h3>
-                  <p className="text-xs text-[#8b95a1] mt-0.5">
-                    검색, 출석, 할 일 완료로 경험치가 쌓이면 진화해요 (현재 {pet.exp} EXP)
-                  </p>
+          {/* RIGHT SIDEBAR: SELECTED DAY CRUD AGENDA + IMMORTAL AFFINITY TAMAGOTCHI */}
+          <div className="lg:col-span-4 xl:col-span-3 flex flex-col gap-5">
+            {/* PANEL 1: SELECTED DAY AGENDA & QUICK MEMO */}
+            <div className={`rounded-2xl border p-4 sm:p-5 flex flex-col ${cardBg}`}>
+              <div className="flex items-center justify-between mb-3.5">
+                <div className={`flex items-center p-0.5 rounded-lg border ${borderCol} ${subBg}`}>
+                  <button
+                    type="button"
+                    onClick={() => setSideTab('agenda')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      sideTab === 'agenda'
+                        ? isDark
+                          ? 'bg-[#16191f] text-white'
+                          : 'bg-white text-zinc-900 shadow-2xs'
+                        : muted
+                    }`}
+                  >
+                    일정 ({selectedDayEvents.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSideTab('memo')}
+                    className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      sideTab === 'memo'
+                        ? isDark
+                          ? 'bg-[#16191f] text-white'
+                          : 'bg-white text-zinc-900 shadow-2xs'
+                        : muted
+                    }`}
+                  >
+                    <StickyNote size={12} />
+                    <span>메모</span>
+                  </button>
                 </div>
+
+                <span className={`text-xs font-medium tabular-nums ${muted}`}>{selectedDate}</span>
+              </div>
+
+              {sideTab === 'agenda' ? (
+                <div className="space-y-3">
+                  {/* Event List for Selected Date with explicit Edit/Delete */}
+                  <div className="space-y-2 max-h-[260px] overflow-y-auto pr-0.5">
+                    {selectedDayEvents.length === 0 ? (
+                      <div className={`py-8 text-center text-xs rounded-xl border border-dashed ${borderCol} ${muted}`}>
+                        선택한 날짜에 등록된 일정이 없습니다.
+                      </div>
+                    ) : (
+                      selectedDayEvents.map((ev) => {
+                        const palette = EVENT_COLORS.find((c) => c.id === ev.color) || EVENT_COLORS[0];
+                        return (
+                          <div
+                            key={ev.id}
+                            className={`p-3 rounded-xl border transition-colors ${
+                              isDark ? 'bg-[#1c2028] border-zinc-800' : 'bg-zinc-50/70 border-zinc-200/80'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-start gap-2 min-w-0">
+                                {ev.source === 'local' ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleEventCompleted(ev)}
+                                    title="완료 체크"
+                                    className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
+                                      ev.completed
+                                        ? 'bg-[#1a73e8] border-[#1a73e8] text-white'
+                                        : isDark
+                                        ? 'border-zinc-600'
+                                        : 'border-zinc-300 bg-white'
+                                    }`}
+                                  >
+                                    {ev.completed && <Check size={10} strokeWidth={3} />}
+                                  </button>
+                                ) : (
+                                  <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${palette.dot}`} />
+                                )}
+                                <div className="min-w-0">
+                                  <div
+                                    className={`text-xs font-semibold leading-snug break-words ${
+                                      ev.completed ? 'line-through opacity-50' : ''
+                                    }`}
+                                  >
+                                    {ev.title}
+                                  </div>
+                                  <div className={`flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-1 text-[11px] ${muted}`}>
+                                    <span className="inline-flex items-center gap-1 tabular-nums">
+                                      <Clock size={10} />
+                                      {ev.allDay ? '종일' : `${ev.startTime} - ${ev.endTime}`}
+                                    </span>
+                                    {ev.location && (
+                                      <span className="inline-flex items-center gap-0.5 truncate max-w-[120px]">
+                                        <MapPin size={10} />
+                                        {ev.location}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Explicit Update & Delete Buttons */}
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  title="일정 수정"
+                                  onClick={() => {
+                                    setEditingEvent(ev);
+                                    setEventModalOpen(true);
+                                  }}
+                                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                                    isDark ? 'hover:bg-zinc-700 text-zinc-400' : 'hover:bg-zinc-200/80 text-zinc-500'
+                                  }`}
+                                >
+                                  <Pencil size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  title="일정 삭제"
+                                  onClick={() => handleDeleteEvent(ev)}
+                                  className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Quick Inline Add Form */}
+                  <form onSubmit={handleQuickCreate} className="space-y-2 pt-2 border-t border-zinc-200/60 dark:border-zinc-800">
+                    <div className="flex gap-1.5">
+                      <input
+                        type="time"
+                        value={quickTime}
+                        onChange={(e) => setQuickTime(e.target.value)}
+                        className={`w-[92px] px-2 py-1.5 rounded-lg border text-[11px] tabular-nums focus:outline-none focus:border-[#1a73e8] ${
+                          isDark ? 'bg-[#1e2129] border-zinc-700' : 'bg-zinc-50 border-zinc-200'
+                        }`}
+                      />
+                      <input
+                        type="text"
+                        value={quickTitle}
+                        onChange={(e) => setQuickTitle(e.target.value)}
+                        placeholder="빠른 일정 추가..."
+                        className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border text-xs focus:outline-none focus:border-[#1a73e8] ${
+                          isDark ? 'bg-[#1e2129] border-zinc-700' : 'bg-zinc-50 border-zinc-200'
+                        }`}
+                      />
+                      <button
+                        type="submit"
+                        disabled={!quickTitle.trim() || isSavingEvent}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#1a73e8] hover:bg-[#1557b0] text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
+                      >
+                        추가
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              ) : (
+                <textarea
+                  value={memoText}
+                  onChange={(e) => setMemoText(e.target.value)}
+                  rows={10}
+                  placeholder="간단한 회의록이나 메모를 작성하세요 (자동 저장)"
+                  className={`w-full rounded-xl border p-3 text-xs leading-relaxed resize-none focus:outline-none focus:border-[#1a73e8] ${
+                    isDark ? 'bg-[#1e2129] border-zinc-800' : 'bg-zinc-50 border-zinc-200'
+                  }`}
+                />
+              )}
+            </div>
+
+            {/* PANEL 2: IMMORTAL AFFINITY TAMAGOTCHI COMPANION */}
+            <div className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${cardBg}`}>
+              {/* Pet Header */}
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold">{pet.name}</span>
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-blue-500/10 text-[#1a73e8]">
+                      {affinityInfo.bondTitle}
+                    </span>
+                  </div>
+                  <div className={`text-[11px] mt-0.5 tabular-nums ${muted}`}>
+                    친밀도 {pet.affinity} · 보유 {points} pt
+                  </div>
+                </div>
+
+                {/* Free-Roam Toggle */}
                 <button
-                  onClick={() => setActiveModal(null)}
-                  className="p-1.5 rounded-full text-[#8b95a1] hover:bg-[#f2f4f6]"
+                  type="button"
+                  onClick={() => setIsRoaming(!isRoaming)}
+                  title={isRoaming ? '방으로 돌아오기' : '화면 자유 산책'}
+                  className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                    isRoaming
+                      ? 'border-[#1a73e8] bg-blue-500/10 text-[#1a73e8]'
+                      : isDark
+                      ? 'border-zinc-700 hover:bg-zinc-800 text-zinc-300'
+                      : 'border-zinc-200 hover:bg-zinc-50 text-zinc-600'
+                  }`}
                 >
-                  <X size={18} />
+                  {isRoaming ? <Home size={12} /> : <Footprints size={12} />}
+                  <span>{isRoaming ? '방 복귀' : '산책'}</span>
                 </button>
               </div>
 
-              <div className="grid grid-cols-5 gap-2 my-4">
-                {(
-                  [
-                    { stage: 'egg', label: '알', req: '0 EXP', sprite: 'egg' },
-                    { stage: 'baby', label: '베이비', req: '20 EXP', sprite: 'baby' },
-                    { stage: 'teen', label: '틴', req: '60 EXP', sprite: 'teen' },
-                    { stage: 'adult', label: '성체', req: '120 EXP', sprite: 'adult_good' },
-                    { stage: 'king', label: '킹', req: '200 EXP', sprite: 'king' },
-                  ] as const
-                ).map((s) => {
-                  const active = pet.stage === s.stage;
-                  return (
+              {/* Cozy Room Stage (Dims gently into night mode when sleeping!) */}
+              <div
+                onClick={pet.state === 'sleeping' ? handleToggleSleep : handlePetClean}
+                title={pet.state === 'sleeping' ? '클릭해서 깨우기' : '클릭해서 쓰다듬기 (친밀도 +5)'}
+                className={`relative h-40 rounded-xl border overflow-hidden flex items-center justify-center cursor-pointer transition-colors duration-500 ${
+                  pet.state === 'sleeping'
+                    ? 'bg-[#1c2233] border-[#2d364d]'
+                    : `${currentRoomTheme.bg} ${currentRoomTheme.border}`
+                }`}
+              >
+                {/* Night-time subtle starlight dots when sleeping */}
+                {pet.state === 'sleeping' && (
+                  <div className="pointer-events-none absolute inset-0">
+                    <span className="absolute top-3 left-8 w-1 h-1 rounded-full bg-indigo-200/70 animate-pulse" />
+                    <span className="absolute top-6 right-10 w-1.5 h-1.5 rounded-full bg-amber-200/70 animate-pulse" />
+                    <span className="absolute top-4 left-1/2 w-1 h-1 rounded-full bg-blue-200/60 animate-pulse" />
+                    <Moon size={13} className="absolute top-3 right-3 text-amber-200/80" />
+                  </div>
+                )}
+
+                {/* Placed Room Decor */}
+                {ROOM_DECOR_CATALOG.filter((d) => equippedDecor.includes(d.id)).map((decor) => (
+                  <div
+                    key={decor.id}
+                    className={`absolute ${DECOR_POSITIONS[decor.id] || 'bottom-2 left-2'} p-1.5 rounded-lg shadow-2xs pointer-events-none transition-opacity ${
+                      pet.state === 'sleeping' ? 'bg-white/15 opacity-60' : 'bg-white/75'
+                    }`}
+                  >
+                    {renderDecorIcon(decor.category, 14)}
+                  </div>
+                ))}
+
+                {isRoaming ? (
+                  <div className="text-center px-4">
                     <div
-                      key={s.stage}
-                      onClick={() => {
-                        playSound('happy');
-                        setPet((p) => ({ ...p, stage: s.stage }));
-                        setRoamBubble(`${s.label} 단계 모습으로 변신했어요! ✨`);
-                      }}
-                      className={`p-2.5 rounded-2xl border-2 flex flex-col items-center text-center cursor-pointer transition-all ${
-                        active
-                          ? 'border-[#3182f6] bg-[#e8f3ff]/50 scale-105'
-                          : 'border-transparent bg-[#f2f4f6] hover:border-[#d1d6db]'
+                      className={`text-xs font-semibold ${
+                        pet.state === 'sleeping' ? 'text-indigo-200' : currentRoomTheme.text
                       }`}
                     >
-                      <div className="h-14 flex items-center justify-center">
-                        <PixelArt spriteKey={s.sprite} scale={0.75} />
-                      </div>
-                      <div className="font-extrabold text-xs mt-1">{s.label}</div>
-                      <div className="text-[10px] text-[#8b95a1] font-bold">{s.req}</div>
+                      화면 산책 중
                     </div>
+                    <div className={`text-[11px] mt-0.5 ${pet.state === 'sleeping' ? 'text-zinc-400' : 'text-zinc-600'}`}>
+                      상단 '방 복귀'를 누르면 방으로 돌아옵니다.
+                    </div>
+                  </div>
+                ) : (
+                  <div className="relative z-10 flex flex-col items-center -mt-2">
+                    <PixelPet
+                      form={pet.form}
+                      stage={pet.stage}
+                      actionState={pet.state}
+                      pixelSize={4.4}
+                      animateMotion={true}
+                    />
+                    <div
+                      className={`w-12 h-1.5 rounded-full mt-0.5 ${
+                        pet.state === 'sleeping' ? 'bg-black/35' : 'bg-black/10'
+                      }`}
+                    />
+                  </div>
+                )}
+
+                <span
+                  className={`absolute bottom-2 left-1/2 -translate-x-1/2 text-[10px] font-medium px-2.5 py-0.5 rounded-full whitespace-nowrap max-w-[92%] truncate ${
+                    pet.state === 'sleeping' ? 'bg-black/45 text-indigo-100' : 'bg-white/85 text-zinc-700'
+                  }`}
+                >
+                  {pet.statusNote}
+                </span>
+              </div>
+
+              {/* Quick Form Selector Strip (6 distinct forms) */}
+              <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                {PET_FORMS.map((f) => {
+                  const active = pet.form === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => handleSelectForm(f.id)}
+                      className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors shrink-0 flex items-center gap-1 cursor-pointer ${
+                        active
+                          ? 'bg-[#1a73e8] text-white'
+                          : isDark
+                          ? 'bg-[#1e2129] text-zinc-400 hover:text-zinc-200'
+                          : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200/70'
+                      }`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${active ? 'bg-white' : f.accentDot}`} />
+                      <span>{f.name}</span>
+                    </button>
                   );
                 })}
               </div>
 
-              <div className="flex items-center justify-between bg-[#f2f4f6] px-4 py-3.5 rounded-2xl">
-                <span className="text-xs font-bold text-[#4e5968]">발표 · 시연용 즉시 진화 테스트</span>
+              {/* Affinity + Fullness + Energy Meters (No Death!) */}
+              <div className="space-y-2.5">
+                {/* Primary Affinity Progress */}
+                <div>
+                  <div className="flex items-center justify-between text-[11px] mb-1">
+                    <span className="font-semibold inline-flex items-center gap-1 text-[#1a73e8]">
+                      <Heart size={11} fill="currentColor" />
+                      <span>친밀도 ({affinityInfo.label})</span>
+                    </span>
+                    <span className={`tabular-nums ${muted}`}>
+                      {pet.affinity} / {affinityInfo.nextAffinity}
+                    </span>
+                  </div>
+                  <div className={`h-1.5 rounded-full overflow-hidden ${subBg}`}>
+                    <div
+                      className="h-full bg-[#1a73e8] rounded-full transition-all duration-300"
+                      style={{ width: `${affinityInfo.progress}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Secondary Fullness & Energy */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] mb-1">
+                      <span className={muted}>포만감</span>
+                      <span className="font-medium tabular-nums">{Math.round(pet.fullness)}%</span>
+                    </div>
+                    <div className={`h-1.5 rounded-full overflow-hidden ${subBg}`}>
+                      <div
+                        className="h-full bg-emerald-500 rounded-full transition-all duration-300"
+                        style={{ width: `${pet.fullness}%` }}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] mb-1">
+                      <span className={muted}>에너지</span>
+                      <span className="font-medium tabular-nums">{Math.round(pet.energy)}%</span>
+                    </div>
+                    <div className={`h-1.5 rounded-full overflow-hidden ${subBg}`}>
+                      <div
+                        className="h-full bg-amber-500 rounded-full transition-all duration-300"
+                        style={{ width: `${pet.energy}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Care Actions Grid */}
+              <div className="grid grid-cols-4 gap-1.5">
                 <button
-                  onClick={forceEvolve}
-                  className="bg-[#3182f6] hover:bg-[#1b64da] text-white text-xs font-bold px-4 py-2 rounded-xl cursor-pointer transition-colors"
+                  type="button"
+                  onClick={handleFeed}
+                  className={`flex flex-col items-center justify-center py-2 rounded-xl border text-[11px] font-medium transition-colors cursor-pointer ${
+                    isDark
+                      ? 'border-zinc-800 bg-[#1c2028] hover:border-zinc-700'
+                      : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100'
+                  }`}
                 >
-                  다음 단계로 진화하기
+                  <Utensils size={14} className="mb-1 text-emerald-600" />
+                  <span>간식</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenPlay}
+                  className={`flex flex-col items-center justify-center py-2 rounded-xl border text-[11px] font-medium transition-colors cursor-pointer ${
+                    isDark
+                      ? 'border-zinc-800 bg-[#1c2028] hover:border-zinc-700'
+                      : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100'
+                  }`}
+                >
+                  <Gamepad2 size={14} className="mb-1 text-[#1a73e8]" />
+                  <span>놀기</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePetClean}
+                  className={`flex flex-col items-center justify-center py-2 rounded-xl border text-[11px] font-medium transition-colors cursor-pointer ${
+                    isDark
+                      ? 'border-zinc-800 bg-[#1c2028] hover:border-zinc-700'
+                      : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100'
+                  }`}
+                >
+                  <Sparkles size={14} className="mb-1 text-amber-500" />
+                  <span>쓰담</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleSleep}
+                  className={`flex flex-col items-center justify-center py-2 rounded-xl border text-[11px] font-medium transition-colors cursor-pointer ${
+                    isDark
+                      ? 'border-zinc-800 bg-[#1c2028] hover:border-zinc-700'
+                      : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100'
+                  }`}
+                >
+                  {pet.state === 'sleeping' ? (
+                    <Sun size={14} className="mb-1 text-amber-500" />
+                  ) : (
+                    <Moon size={14} className="mb-1 text-indigo-500" />
+                  )}
+                  <span>{pet.state === 'sleeping' ? '깨우기' : '휴식'}</span>
                 </button>
               </div>
-            </motion.div>
+
+              {/* Room & Evolution Links */}
+              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-zinc-200/60 dark:border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => setPetModal('room')}
+                  className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    isDark ? 'hover:bg-zinc-800 text-zinc-300' : 'hover:bg-zinc-100 text-zinc-600'
+                  }`}
+                >
+                  <Palette size={13} />
+                  <span>방 꾸미기</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPetModal('evolution')}
+                  className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    isDark ? 'hover:bg-zinc-800 text-zinc-300' : 'hover:bg-zinc-100 text-zinc-600'
+                  }`}
+                >
+                  <Award size={13} />
+                  <span>형태 · 도감</span>
+                </button>
+              </div>
+            </div>
           </div>
+        </section>
+      </main>
+
+      {/* =====================================================================
+          MODALS
+         ===================================================================== */}
+      <GoogleConnectModal
+        isOpen={googleModalOpen}
+        onClose={() => setGoogleModalOpen(false)}
+        user={googleUser}
+        isSyncing={isSyncingGoogle}
+        errorMsg={googleError}
+        onLogin={handleGoogleLogin}
+        onLogout={handleGoogleLogout}
+        onSyncNow={() => syncGoogleEvents()}
+        isDark={isDark}
+      />
+
+      <EventModal
+        isOpen={eventModalOpen}
+        initialDate={selectedDate}
+        editingEvent={editingEvent}
+        isGoogleConnected={Boolean(googleAccessToken)}
+        isSaving={isSavingEvent}
+        isDark={isDark}
+        onClose={() => {
+          setEventModalOpen(false);
+          setEditingEvent(null);
+        }}
+        onSave={handleSaveEvent}
+        onDelete={handleDeleteEvent}
+      />
+
+      <ShortcutModal
+        isOpen={shortcutModalOpen}
+        editingShortcut={editingShortcut}
+        isDark={isDark}
+        onClose={() => {
+          setShortcutModalOpen(false);
+          setEditingShortcut(null);
+        }}
+        onSave={handleSaveShortcut}
+        onDelete={handleDeleteShortcut}
+      />
+
+      <PetModals
+        activeModal={petModal}
+        onClose={() => setPetModal(null)}
+        pet={pet}
+        points={points}
+        ownedDecor={ownedDecor}
+        equippedDecor={equippedDecor}
+        roomPalette={roomPalette}
+        isDark={isDark}
+        onSetRoomPalette={setRoomPalette}
+        onToggleOrBuyDecor={handleToggleOrBuyDecor}
+        onReward={(pts, aff, note) => addPetBond(aff, pts, note)}
+        onSelectStagePreview={(stage: PetStage) => {
+          const info = AFFINITY_STAGES.find((s) => s.stage === stage);
+          setPet((prev) => ({
+            ...prev,
+            stage,
+            affinity: Math.max(prev.affinity, info?.minAffinity || 0),
+            statusNote: `'${info?.label || stage}' 성장 단계로 전환되었습니다.`,
+          }));
+        }}
+        onSelectForm={handleSelectForm}
+      />
+
+      {/* SUBTLE TOAST */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-zinc-900 text-white text-xs font-medium shadow-lg border border-zinc-800"
+          >
+            {toast}
+          </motion.div>
         )}
       </AnimatePresence>
     </div>
   );
 }
-
-const TossGauge = ({ label, value, color }: { label: string; value: number; color: string }) => (
-  <div className="flex flex-col gap-1.5">
-    <div className="flex items-center justify-between font-bold text-xs">
-      <span className="text-[#8b95a1]">{label}</span>
-      <span>{Math.round(value)}%</span>
-    </div>
-    <div className="h-2 bg-[#e5e8eb]/70 rounded-full overflow-hidden">
-      <div className={`h-full ${color} rounded-full transition-all duration-300`} style={{ width: `${value}%` }} />
-    </div>
-  </div>
-);
-
-const TossActionBtn = ({
-  onClick,
-  icon,
-  label,
-  kor,
-  badge,
-  isDark,
-}: {
-  onClick: () => void;
-  icon: React.ReactNode;
-  label: string;
-  kor: string;
-  badge?: number;
-  isDark?: boolean;
-}) => (
-  <button
-    onClick={onClick}
-    className={`relative flex flex-col items-center justify-center w-16 h-16 rounded-[18px] transition-all active:scale-92 cursor-pointer ${
-      isDark ? 'bg-[#17171c] hover:bg-[#282832]' : 'bg-white hover:bg-[#e8f3ff]/60 shadow-2xs'
-    }`}
-  >
-    {icon}
-    <span className="text-[11px] font-extrabold mt-1 tracking-tight">{kor}</span>
-    <span className="text-[8px] font-bold text-[#8b95a1] leading-none">{label}</span>
-    {badge !== undefined && (
-      <span className="absolute -top-1 -right-1 bg-rose-500 text-white text-[10px] font-extrabold w-4.5 h-4.5 rounded-full flex items-center justify-center shadow-xs">
-        {badge}
-      </span>
-    )}
-  </button>
-);
